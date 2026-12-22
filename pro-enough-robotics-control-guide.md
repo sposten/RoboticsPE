@@ -1819,7 +1819,8 @@ print(f"by hand:   {(6 - drag_volts) / (p.kt * p.ratio):.2f} rad/s, time constan
 ```
 
 ```text
-@@
+simulated: 12.75 rad/s, reaching 63% after 180 ms
+by hand:   12.75 rad/s, time constant 180 ms (rolling resistance costs 0.26 V)
 ```
 
 They agree, and so did the system-ID fit in Section 11, which found the same friction voltage without being told.
@@ -1866,7 +1867,13 @@ for name, args in (("feedforward only", (0, 0, True)), ("PI", (1.0, 5.6, False))
 ```
 
 ```text
-@@
+controller                 90% rise   overshoot   ripple       steady error
+feedforward only            0.52 s      0.0%     0.011 rad/s     -0.58 rad/s
+PI                          0.16 s      0.1%     0.007 rad/s     +0.00 rad/s
+PI + feedforward            0.10 s      6.0%     0.006 rad/s     -0.00 rad/s
+PI at 4x gain               0.09 s      2.0%     0.024 rad/s     +0.00 rad/s
+PI, 20 ms later             0.14 s      0.1%     0.008 rad/s     -0.00 rad/s
+PI at 4x, 20 ms later       0.11 s     16.1%     1.641 rad/s     -0.39 rad/s
 ```
 
 Read across the rows:
@@ -1928,7 +1935,11 @@ print(f"error inside the filter's 95% bound: {np.mean(ekf < 2.45 * sigma):.0%} o
 ```
 
 ```text
-@@
+arrived in 24.9 s, using 242 tag sightings
+wheel odometry: rms  56.6 cm, worst 114.4 cm
+EKF:            rms   1.7 cm, worst   6.1 cm
+gyro bias: estimated 0.0107 rad/s, true value about 0.010
+error inside the filter's 95% bound: 100% of the time
 ```
 
 ![Position error over the 25-second mission on a shared time axis. Wheel odometry, dashed, climbs steadily past one meter. The EKF error, solid, stays in the low centimeters. A thin line shows the filter's own 95 percent bound, which rises when no tags are visible and drops sharply at each new sighting.](figures/localization.svg)
@@ -1978,7 +1989,9 @@ for name, world in (("normal", World()), ("pallet in the aisle", PalletInAisle()
 ```
 
 ```text
-@@
+normal               12.39 m via (2.1,3.2) (6.9,3.7) (7.2,5.8) (9.1,6.2)
+pallet in the aisle  13.84 m via (9.1,1.2)
+goal walled in       no route (searched 4077 cells)
 ```
 
 The pallet leaves a gap of only 0.4 m, so the planner goes around by another aisle for a small extra distance. When there's no route, it says so. **"No route" is a real answer, and your robot needs a plan for it:** wait, try again, then ask a human. A planner that always returns *something* is a menace.
@@ -2004,7 +2017,8 @@ for name in ("odometry only", "EKF"):
 ```
 
 ```text
-@@
+odometry only        COLLISION        16.3 s | goal miss 347.7 cm | estimate rms  26.0, max  54.7 cm | closest  0.4 cm
+EKF                  arrived          24.9 s | goal miss   2.0 cm | estimate rms   1.7, max   6.1 cm | closest 14.5 cm
 ```
 
 ![Map of the warehouse from above with hatched racks and small numbered squares for wall tags. The planned route is a thin dashed line from the dock at the lower left, through the middle aisle, up past a rack and right to the packing table. The EKF-steered robot's true track, a solid line, follows it closely to the goal. The odometry-steered track, dash-dotted, drifts off in the middle aisle and ends at a cross on the side of a rack.](figures/mission.svg)
@@ -2048,7 +2062,16 @@ print(f"{run.outcome} at {run.time:.1f} s; {run.ekf.total_rejected} tag sighting
 ```
 
 ```text
-@@
+  time    true x   believed x    error   filter says (1 sigma)
+  7.0 s    2.75 m     2.75 m       1 cm         4 cm
+  8.0 s    3.19 m     3.35 m      15 cm         6 cm
+  9.0 s    3.52 m     3.94 m      42 cm         7 cm
+ 10.0 s    3.85 m     4.54 m      69 cm         8 cm
+ 11.0 s    4.18 m     5.14 m      96 cm         9 cm
+ 12.0 s    4.51 m     5.74 m     123 cm        10 cm
+ 13.0 s    4.84 m     6.33 m     150 cm        10 cm
+ 14.0 s    5.10 m     6.74 m     164 cm        11 cm
+COLLISION at 14.8 s; 34 tag sightings were thrown away as impossible
 ```
 
 ![Map of the middle aisle with the wet zone shown as a dotted box. The solid true track enters the wet zone and falls behind; the dashed believed track runs ahead to the end of the aisle and turns the corner. The true robot, still in the aisle, makes the same turn and ends at a cross against the rack above it. Thin gray lines join the two tracks at matching times, growing from nothing to 1.6 meters.](figures/failure.svg)
@@ -2084,7 +2107,11 @@ report("same, on a dry floor", drive(slip_noise=0.15))
 ```
 
 ```text
-@@
+EKF, wet floor       COLLISION        14.8 s | goal miss 540.5 cm | estimate rms  77.4, max 164.3 cm | closest  1.1 cm
++ stop field         protective stop  15.8 s | goal miss 550.8 cm | estimate rms  85.9, max 164.5 cm | closest 10.8 cm
++ filter recovery    arrived          28.6 s | goal miss   1.6 cm | estimate rms  24.7, max 103.1 cm | closest  7.6 cm
+honest slip noise    arrived          27.7 s | goal miss   1.6 cm | estimate rms  18.5, max  90.2 cm | closest 14.3 cm
+same, on a dry floor arrived          24.9 s | goal miss   2.3 cm | estimate rms   2.5, max   9.6 cm | closest 15.2 cm
 ```
 
 And over 30 seeds each:
@@ -2167,3 +2194,486 @@ On fuses: worst case, both motors stall at 8 A each, plus about 3 A for the comp
 It's tempting to jump to step 10. Every skipped step comes back later, disguised as an algorithm problem.
 
 > **Try It Yourself (10 mins):** (a) Your left wheel's count goes *down* when it rolls forward, and you turn on the speed loop anyway. Describe the next second. (b) Estimate the runtime with a 77 Wh pack, 12 W of electronics and 6 W of driving, using 80% of the pack. (c) Draw the e-stop loop for your own robot, and mark what happens if each wire breaks.
+
+## Part 6: The Real World
+
+### 33. Deciding What to Do: State Machines and Behavior Trees
+
+Everything so far makes a robot *move well*. Something still has to decide: go to the dock, wait for a tote, deliver it, and if the battery gets low, go and charge. That's the **behavior** layer.
+
+#### Start With a State Machine
+
+A **finite state machine** is a set of named states and the rules for moving between them: *Idle → Driving → Docking → Unloading → Idle*. For up to about ten states it's the right tool: easy to draw, easy to test, easy to log. Give every state a **timeout** and an exit to a safe state, because "waiting forever for a tote that isn't coming" is the most common robot bug nobody writes about.
+
+The trouble comes with interruptions. "Low battery" can happen in *any* state, so you add an arrow from every state. Then "person in the way." Then "e-stop released." Soon the drawing looks like spaghetti.
+
+#### Behavior Trees
+
+A **behavior tree** came from video games, where characters need to juggle priorities, and it handles interruptions gracefully. The tree is "ticked" from the root many times a second, and every node answers **success**, **failure** or **running**. Two kinds of node do the structuring:
+
+- **Sequence** (often drawn as →): do the children in order, and stop at the first one that isn't successful. "Do this *and then* that."
+- **Fallback**, also called selector (drawn as ?): try the children in order until one doesn't fail. "Do this, *or else* that."
+
+```mermaid
+flowchart TD
+    R["Fallback: pick the first that works"] --> A["Sequence: stay alive"]
+    R --> B["Sequence: do the job"]
+    R --> C["Action: wait at the dock"]
+    A --> A1["Is the battery low?"]
+    A --> A2["Action: go and charge"]
+    B --> B1["Is a tote ready?"]
+    B --> B2["Action: drive to packing"]
+    B --> B3["Action: unload"]
+```
+
+Priority is simply left to right. The battery check gets asked again on every tick, so it can interrupt a delivery without any extra arrows. A tiny version fits in a page:
+
+```python
+SUCCESS, FAILURE, RUNNING = "success", "failure", "running"
+
+def sequence(*children):
+    def tick(bot):
+        for child in children:
+            result = child(bot)
+            if result != SUCCESS:
+                return result
+        return SUCCESS
+    return tick
+
+def fallback(*children):
+    def tick(bot):
+        for child in children:
+            result = child(bot)
+            if result != FAILURE:
+                return result
+        return FAILURE
+    return tick
+
+def check(test):
+    return lambda bot: SUCCESS if test(bot) else FAILURE
+
+def act(name, step):
+    def tick(bot):
+        bot["doing"] = name
+        return step(bot)
+    return tick
+
+def charge(bot):
+    bot["battery"] = min(100, bot["battery"] + 20)
+    bot["charging"] = bot["battery"] < 90
+    return RUNNING if bot["charging"] else SUCCESS
+
+def drive(bot):
+    bot["distance"] = max(0, bot["distance"] - 4)
+    bot["battery"] -= 8
+    return SUCCESS if bot["distance"] == 0 else RUNNING
+
+def unload(bot):
+    bot["totes"] -= 1
+    bot["distance"] = 12
+    return SUCCESS
+
+tree = fallback(
+    sequence(check(lambda b: b["battery"] < 25 or b["charging"]), act("charge", charge)),
+    sequence(check(lambda b: b["totes"] > 0), act("drive", drive), act("unload", unload)),
+    act("wait", lambda b: RUNNING))
+
+bot = dict(battery=45, charging=False, totes=2, distance=12, doing="")
+for tick in range(11):
+    tree(bot)
+    print(f"tick {tick:2d}: {bot['doing']:7} battery {bot['battery']:3d}%  totes {bot['totes']}  distance {bot['distance']:2d} m")
+```
+
+```text
+tick  0: drive   battery  37%  totes 2  distance  8 m
+tick  1: drive   battery  29%  totes 2  distance  4 m
+tick  2: unload  battery  21%  totes 1  distance 12 m
+tick  3: charge  battery  41%  totes 1  distance 12 m
+tick  4: charge  battery  61%  totes 1  distance 12 m
+tick  5: charge  battery  81%  totes 1  distance 12 m
+tick  6: charge  battery 100%  totes 1  distance 12 m
+tick  7: drive   battery  92%  totes 1  distance  8 m
+tick  8: drive   battery  84%  totes 1  distance  4 m
+tick  9: unload  battery  76%  totes 0  distance 12 m
+tick 10: wait    battery  76%  totes 0  distance 12 m
+```
+
+Look at the moment when the battery drops below 25%: the robot goes to charge, *keeps* charging until it's nearly full (that's what the `charging` flag is for, so it doesn't bounce in and out at 25%), and then goes back to work. Nobody wrote a "resume" rule. This toy skips one thing real libraries do: *halting* an interrupted action, so that "drive" gets a chance to stop the wheels.
+
+For real projects, use a library: **BehaviorTree.CPP** (C++, with trees stored in XML; ROS 2's navigation stack uses it) or **py_trees** (Python).
+
+> **Try It Yourself (10 mins):** (a) Move the "stay alive" branch to second place. What could happen to the robot? (b) Add a highest-priority branch: if `bot["person_near"]` is true, stop. Where does it go, and what should it return? (c) Which would you use for an automatic door with four states, and why?
+
+### 34. ROS 2: The Plumbing Everyone Shares
+
+By now you've seen how many pieces one small robot has. **ROS 2** (the Robot Operating System) isn't an operating system. It's a set of libraries, tools and conventions that let those pieces run as separate programs, talk to each other, and be swapped for somebody else's better ones.
+
+#### Which Version?
+
+ROS 2 releases have alphabetical names and come out every May. The long-term support (LTS) releases arrive every two years:
+
+| Release | Ubuntu version | Supported until |
+| :--- | :--- | :--- |
+| **Lyrical Luth** (LTS, May 2026) | 26.04 | May 2031 |
+| **Jazzy Jalisco** (LTS, May 2024) | 24.04 | May 2029 |
+| **Humble Hawksbill** (LTS, May 2022) | 22.04 | May 2027 |
+
+**Start with Lyrical on Ubuntu 26.04** unless a package or a robot you depend on needs an older one. Windows 11 is also a top-tier platform for Lyrical. macOS is tier 3, which means building from source and fending for yourself, so Mac users mostly run it in a Linux virtual machine or a container. Old tutorials that say `roscore` or `catkin_make` are for ROS 1, whose last release reached end of life in May 2025.
+
+#### The Ideas
+
+```mermaid
+flowchart LR
+    CAM["camera node"] -- "/image" --> TAG["tag detector node"]
+    TAG -- "/tags" --> EKF["localization node"]
+    DRV["base driver node"] -- "/odom, /imu" --> EKF
+    EKF -- "/tf" --> NAV["navigation nodes"]
+    LID["lidar node"] -- "/scan" --> NAV
+    NAV -- "/cmd_vel" --> DRV
+```
+
+- **Node:** one program with one job.
+- **Topic:** a named stream of messages. Publishers and subscribers don't know about each other, which is why you can replace a real lidar with a simulated one and nothing else notices.
+- **Service:** ask a question, get an answer ("save the map").
+- **Action:** a long job with progress and cancel ("drive to packing").
+- **Parameters:** settings you can change without recompiling.
+- **tf2:** keeps track of every coordinate frame over time (map → odom → base_link → camera), so you never multiply those matrices by hand.
+- **QoS** (quality of service): whether messages must arrive (*reliable*) or may be dropped (*best effort*), among other settings. **If a subscriber receives nothing at all, suspect mismatched QoS first.** Sensor drivers often publish as best effort, and a reliable subscriber won't connect to that.
+
+#### Hello, Robot
+
+After following the official installation page (`docs.ros.org`, "Lyrical," Ubuntu deb packages; it sets up the package repository, then `sudo apt install ros-lyrical-desktop`), two terminals prove that it works:
+
+```bash
+source /opt/ros/lyrical/setup.bash
+ros2 run demo_nodes_cpp talker        # terminal 1
+ros2 run demo_nodes_py listener       # terminal 2 (source the setup file there too)
+```
+
+And here's the wheel-odometry idea from Section 20 as a node. It turns joint speeds into a pose estimate:
+
+```python
+# odom_node.py (needs ROS 2, so it's not run on its own here)
+import math
+import rclpy
+from rclpy.node import Node
+from nav_msgs.msg import Odometry
+from sensor_msgs.msg import JointState
+
+class WheelOdometry(Node):
+    def __init__(self):
+        super().__init__("wheel_odometry")
+        self.r = self.declare_parameter("wheel_radius", 0.05).value
+        self.b = self.declare_parameter("track", 0.36).value
+        self.x = self.y = self.th = 0.0
+        self.last = None
+        self.pub = self.create_publisher(Odometry, "odom", 10)
+        self.create_subscription(JointState, "joint_states", self.on_joints, 10)
+
+    def on_joints(self, msg):
+        left, right = (msg.position[msg.name.index(n)] for n in ("left_wheel", "right_wheel"))
+        if self.last is not None:
+            dl, dr = (left - self.last[0]) * self.r, (right - self.last[1]) * self.r
+            d, dth = (dl + dr) / 2, (dr - dl) / self.b
+            self.x += d * math.cos(self.th + dth / 2)
+            self.y += d * math.sin(self.th + dth / 2)
+            self.th += dth
+        self.last = (left, right)
+        out = Odometry()
+        out.header.stamp = msg.header.stamp          # time of measurement, not of arrival
+        out.header.frame_id, out.child_frame_id = "odom", "base_link"
+        out.pose.pose.position.x, out.pose.pose.position.y = self.x, self.y
+        out.pose.pose.orientation.z = math.sin(self.th / 2)
+        out.pose.pose.orientation.w = math.cos(self.th / 2)
+        self.pub.publish(out)
+
+def main():
+    rclpy.init()
+    rclpy.spin(WheelOdometry())
+
+if __name__ == "__main__":
+    main()
+```
+
+*This node and the commands above were written from the official documentation and only checked for Python syntax. They weren't run, because this guide was prepared on a Mac without ROS installed.*
+
+#### The Parts You Won't Have to Write
+
+| Package | Does | Replaces from this guide |
+| :--- | :--- | :--- |
+| **ros2_control** | Real-time motor control interfaces | Section 27's plumbing |
+| **robot_localization** | EKF/UKF fusion with configuration files | Section 28 |
+| **slam_toolbox** | 2D lidar mapping | Section 22 |
+| **Nav2** | Planners, controllers, costmaps, recovery behaviors | Sections 23, 24, 29 and 33 |
+| **MoveIt 2** | Arm planning, IK, collision checking | Section 21 |
+| **rviz2, Foxglove** | See what the robot thinks | Your print statements |
+
+So why did we write our own? Because when Nav2 drives your robot into a rack, its settings have names like *lookahead distance*, *inflation radius* and *transform tolerance*, and now you know what every one of them does.
+
+#### Should You Use ROS at All?
+
+Use it when you have several sensors, want existing navigation or arm planning, or work in a team. Skip it for a line follower, a single-purpose gadget, or anything that fits comfortably on one microcontroller. For fast motor loops, keep the microcontroller either way and bridge to ROS over serial or with **micro-ROS**.
+
+> **Try It Yourself (10 mins):** (a) For Trundle, sort these into topic, service or action: gyro readings, "go to packing," "clear the map," battery voltage. (b) A lidar topic shows up in `ros2 topic list`, but your node never gets a message. What are your first two guesses? (c) With ROS installed, run the talker and look at it with `ros2 topic echo /chatter` and `ros2 topic hz /chatter`.
+
+### 35. Simulators: Crash for Free
+
+We wrote our own simulator to see inside it. For real projects, use one that already has contact physics, sensors and 3D models.
+
+| Simulator | Best for | Runs on | Notes (December 2026) |
+| :--- | :--- | :--- | :--- |
+| **Gazebo** | ROS 2 robots with sensors | Linux first | Jetty is the LTS release paired with Lyrical. "Gazebo Classic" is retired, so avoid old tutorials |
+| **MuJoCo** | Arms, legs, contact, learning | Linux, macOS, Windows | Version 4.2, Apache 2.0, installs from PyPI in seconds |
+| **Webots** | Teaching, complete robots out of the box | Linux, macOS, Windows | R2027a, Apache 2.0, very beginner-friendly |
+| **Isaac Sim** | Photorealistic sensors, big parallel training | Linux or Windows with an NVIDIA RTX GPU | Powerful and hungry |
+
+The easiest first step is MuJoCo, because it's one `pip` package. Here's the cart-pole from Section 17 in a simulator we *didn't* write, using the gains computed there without any changes:
+
+```python
+import mujoco
+import numpy as np
+XML = """
+<mujoco>
+  <option timestep="0.002"/>
+  <worldbody>
+    <body name="cart">
+      <joint name="slide" type="slide" axis="1 0 0"/>
+      <geom type="box" size="0.1 0.05 0.03" mass="1.0"/>
+      <body name="pole">
+        <joint name="hinge" type="hinge" axis="0 1 0"/>
+        <geom type="capsule" fromto="0 0 0 0 0 0.5" size="0.005" mass="0.001"/>
+        <geom type="sphere" pos="0 0 0.5" size="0.02" mass="0.2"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator><motor joint="slide" ctrlrange="-20 20" ctrllimited="true"/></actuator>
+</mujoco>"""
+K = np.array([-20.0, -23.7, -125.4, -27.4])            # straight from Section 17
+
+model = mujoco.MjModel.from_xml_string(XML)
+model.geom_contype[:] = 0                               # nothing here needs to collide
+for lean in (5, 15, 45, 60):
+    data = mujoco.MjData(model)
+    data.qpos[1] = np.radians(lean)
+    peak = 0.0
+    while data.time < 8 and abs(data.qpos[1]) < np.pi / 2:
+        x, phi = data.qpos
+        xd, phid = data.qvel
+        data.ctrl[0] = -K @ [x, xd, phi, phid]
+        mujoco.mj_step(model, data)
+        peak = max(peak, abs(data.qpos[0]))
+    result = "fell over" if abs(data.qpos[1]) >= np.pi / 2 else f"balanced, cart moved up to {peak:.2f} m"
+    print(f"start leaning {lean:2d} deg -> {result}")
+```
+
+```text
+start leaning  5 deg -> balanced, cart moved up to 0.09 m
+start leaning 15 deg -> balanced, cart moved up to 0.29 m
+start leaning 45 deg -> balanced, cart moved up to 1.80 m
+start leaning 60 deg -> fell over
+```
+
+Run it with `uv run --no-project --with numpy --with mujoco python cartpole.py`. The travel distances land close to Section 17's (this version reads the true state, with no sensor noise and no observer). Two independent implementations agreeing is good evidence that both are right, and it's a habit worth keeping.
+
+#### The Sim-to-Real Gap
+
+A controller that's perfect in simulation often stumbles on the real robot. The usual suspects are delay, friction, backlash, flexibility, and sensors that are too clean. The remedies:
+
+1. **Add delay and noise to the simulator,** and more than you think.
+2. **Identify the real system** and put *those* numbers in.
+3. **Domain randomization:** vary mass, friction and delay from run to run, so your controller (or learned policy) can't rely on any exact value.
+4. **Keep margins.** Sections 15 and 25 are your protection.
+
+> **Try It Yourself (12 mins):** (a) In the MuJoCo example, raise the ball's mass from 0.2 to 0.5 kg without changing $K$. Does 15° still work? (b) Delay the control by queueing 20 commands and applying the oldest (40 ms). What happens? Then try 40 commands (80 ms). (c) Which of the four simulators would you pick for a lidar robot with ROS 2, and which for a two-finger gripper?
+
+### 36. Vision and Learning, Honestly
+
+You've seen the videos: robots folding laundry, robots doing parkour. What's real, and what should *you* use?
+
+#### Perception: a Solved-Enough Problem
+
+Finding and outlining objects in images is the most mature part of robot learning. A pretrained detector, fine-tuned on a few hundred of your own labeled pictures, often works well. Two habits keep it honest. Test it on images from *your* robot's camera, in *your* lighting, with motion blur. And treat its output like any other sensor: it has noise, delay, outliers and blind spots, so it feeds an estimator instead of driving the motors directly. If the thing can carry a printed tag, skip the neural network and use the tag.
+
+#### Three Ways to Learn a Behavior
+
+- **Imitation learning:** a person teleoperates the robot dozens to hundreds of times, and a network learns to map camera images to motions. It's practical today for tabletop tasks that are hard to describe in code. The open-source **LeRobot** project bundles datasets, models and support for inexpensive arms.
+- **Reinforcement learning (RL):** the robot tries things in simulation, millions of times, and gets a score. It shines where physics is well simulated and the goal is easy to score. Walking is the star example, and many of today's quadrupeds walk with learned policies.
+- **Vision-language-action models (VLAs):** large networks pretrained on many robots' data, which take images and a sentence ("put the cup on the shelf") and output motions. Open ones include OpenVLA (about 7 billion parameters) and the much smaller SmolVLA (about 450 million, meant to be trained on a single consumer GPU).
+
+#### The Honest Part
+
+- **Demos are the best take.** Ask for the success rate, over how many tries, in how many *new* places, at what speed, and whether the video was sped up.
+- **Benchmarks saturate.** Several models score in the high 90s on popular simulated benchmarks. That tells you little about your kitchen.
+- **95% isn't very good.** A robot that fails one time in twenty needs a person nearby all day. Classical industrial cells run for weeks between faults.
+- **There's no margin to compute.** Section 15's phase margin tells you how far a loop is from trouble. A learned policy gives you no such number, so you have to test far more.
+- **Data is the real cost,** in time and in people.
+
+#### A Sensible Division of Labor
+
+Let learning handle what's hard to describe: recognizing things, choosing a grasp, walking on rubble. Let classical control handle what's easy to describe and must never fail: motor loops, joint limits, speed limits, stopping. In practice the learned policy proposes a target a few times a second, and an ordinary controller with hard limits carries it out. The stop field from Section 31 doesn't care how clever the thing above it is, and that's its best feature.
+
+*The "Pro Enough" Guide to Machine Learning Fundamentals* covers training, testing and data leakage, which matter just as much when the output is a motor command.
+
+> **Try It Yourself (5 mins):** (a) A video shows a robot making coffee. Write four questions you'd ask before believing that it could do so in your kitchen. (b) A policy succeeded in 19 of 20 tries. What does the rule of thumb from Section 30 suggest about claiming "95% reliable"? (c) Trundle needs to know whether a tote is on board. Neural network, or something simpler?
+
+### 37. Drones and Legged Robots, in Outline
+
+Two families deserve a short tour, because they stretch the same ideas in interesting directions.
+
+#### Drones: Cascades in the Sky
+
+A quadcopter has four propellers and six ways to move, so it can't command them all. To go sideways it has to *tilt*. Two propellers spin one way and two the other, so their twisting effects cancel, and speeding up one pair turns the craft. The control is Section 16's cascade, four layers deep:
+
+**position → velocity → tilt angle → rotation rate → motor speeds**
+
+The innermost rate loop runs at hundreds to thousands of times a second, because a quadcopter is unstable: stop controlling it for a fraction of a second and it tumbles. That's why you use a proven flight controller (**PX4** and **ArduPilot** are the big open-source autopilots, and both have simulators) and put your own code *above* it, sending velocities or waypoints.
+
+The rules matter as much as the physics. In the US, as of late 2026, recreational flyers have to pass the free TRUST safety test, keep the drone in sight, stay at or below 400 feet in uncontrolled airspace, and get permission in controlled airspace. Drones over 0.55 lb (250 g) must be registered, and a drone that has to be registered must also broadcast Remote ID, unless you fly at a recognized site. Flying for work needs a Part 107 certificate. Other countries have their own systems. Check the FAA's website or your national authority before every new kind of flight.
+
+> [!CAUTION]
+> **Take the propellers off** whenever a drone is powered on the bench. Every time. Carbon-fiber propellers cut to the bone, and "it was disarmed" is what people say afterward.
+
+#### Legs: Controlled Falling
+
+A wheeled robot stands still by doing nothing. A legged one has to keep choosing where to push. The key concept is the **support polygon**, the area enclosed by the feet on the ground. If the robot moves slowly and keeps its center of mass above that area, it's **statically stable**. Four-legged robots can creep that way, lifting one foot at a time. Running, trotting and most two-legged walking are **dynamically stable**: always falling and always catching it, by placing the next foot in the right spot.
+
+A traditional walking controller has a planner that picks footholds, a **model predictive controller** that decides how hard each foot should push over the next half second or so, and a **whole-body controller** that turns those forces into joint torques through $\tau = J^\top F$, the very same formula as in Section 21. Learned policies now replace some or all of this on many robots, especially on rough ground.
+
+Humanoids add a safety problem that wheels don't have. Cutting the power, our favorite safe state, makes them fall over, possibly on somebody. That's one reason the safety standards for balancing robots are still being worked out.
+
+> **Try It Yourself (5 mins):** (a) A 1.2 kg drone hovers on four propellers. How much thrust does each one make, in newtons? (b) It tilts by 20° while holding its height. What's its sideways acceleration? (Hint: $g\tan\theta$.) (c) Is a three-legged stool statically stable? What about you, standing on one foot?
+
+### 38. Testing and Logging: How Robots Get Good
+
+The difference between a demo and a product is mostly this section.
+
+#### Log Everything, From Day One
+
+When something goes wrong you get *one* look at it. Record, with timestamps on a single clock:
+
+- raw sensor data (before filtering),
+- estimates **and their uncertainties**,
+- every setpoint, and what came out of every controller,
+- mode changes, faults and rejected measurements,
+- battery voltage and currents,
+- the software version and every parameter value.
+
+In ROS 2, `ros2 bag record` does most of this, and by default stores it in **MCAP** files, an open format you can also use without ROS. On a small robot, a CSV line at 20 Hz is infinitely better than nothing. Section 31's autopsy took one log and five minutes. Without the rejected-tag counter in it, we'd still be blaming the path follower.
+
+#### The Testing Ladder
+
+| Rung | What you run | Finds |
+| :--- | :--- | :--- |
+| 1. **Unit tests** | Math functions: angle wrap, IK → FK, Jacobians against numeric slopes | Sign errors, units |
+| 2. **Replay** | New estimator code on *old recorded data* | Regressions, with real noise |
+| 3. **Simulation, many seeds** | Whole missions, random noise and faults | Logic errors, rare events |
+| 4. **Hardware in the loop** | The real microcontroller, a simulated robot | Timing, drivers |
+| 5. **Wheels up** | The real robot on a block | Wiring, directions |
+| 6. **Fenced area, slow** | The real robot, real floor | Everything you didn't model |
+| 7. **Real place, watched** | Real people and clutter | Everything else |
+
+Don't skip rungs, and when you find a bug on a high one, write a test for it on the lowest rung that could have caught it. The code for this guide has 11 tests that run in a few seconds. One of them checks that the wet-floor run *still crashes* without the fixes, because a failure you understand is worth keeping.
+
+#### Test the Bad Days
+
+Write a list of faults and cause each one on purpose: unplug the lidar, cover the camera, swap two tags, kill the planner process, pull the Wi-Fi, run the battery low, put a sock on a wheel. For each, decide *beforehand* what the robot should do. The answer is usually "stop, and say why."
+
+#### Measure What You Care About
+
+"It works" isn't a number. Good ones include success rate over $n$ tries, **interventions per hour**, error at the 95th percentile (not the average), and the closest approach to any obstacle. Track them for every software version and you'll notice when an "improvement" isn't one.
+
+> [!TIP]
+> **Film your tests.** A phone on a tripod, with a clock or the log's start time in view, settles more arguments than any plot.
+
+> **Try It Yourself (10 mins):** (a) Write a unit test for `ik` in Section 21: for 100 random reachable points, FK of the answer should give the point back. (b) List five faults for a robot you know, and the correct response to each. (c) Your robot completed 48 of 50 deliveries last week and 49 of 50 this week. Is the new version better?
+
+### 39. My Robot Shakes, Drifts or Drives into Walls, Now What?
+
+Take a breath, press stop, and don't touch the gains yet. Almost every robot problem yields to one strategy: **find the lowest layer that's misbehaving.** If the wheels don't follow their commanded speeds, there's no point in debugging the planner.
+
+```mermaid
+flowchart TD
+    A["Something's wrong"] --> B{"Power steady, no resets?"}
+    B -- "no" --> B1["Wiring, battery, regulator (Section 7)"]
+    B -- "yes" --> C{"Sensors sane with the robot parked?"}
+    C -- "no" --> C1["Mounting, units, signs, noise (Sections 8 and 9)"]
+    C -- "yes" --> D{"Wheels or joints follow their setpoints?"}
+    D -- "no" --> D1["Inner loop: gains, delay, saturation (Sections 12 to 16)"]
+    D -- "yes" --> E{"Does the estimated pose match a tape measure?"}
+    E -- "no" --> E1["Calibration, slip, filter tuning (Sections 18 to 20, 31)"]
+    E -- "yes" --> F["Map, planner or follower (Sections 22 to 24)"]
+```
+
+#### It Shakes
+
+| What you see | Likely cause | Test and fix |
+| :--- | :--- | :--- |
+| Fast buzz, even standing still | Gain too high, or D amplifying noise | Halve $K_p$. If the buzz stops, retune with margins (Section 15) |
+| Slow sway around the target | Too much I, or an outer loop as fast as its inner one | Halve $K_i$; slow the outer loop by 3x |
+| Small hunting around the setpoint | Backlash or stiction with an integral term | Add a small deadband; freeze the integral inside it |
+| Started shaking after a software change | More delay: a new filter, a busier CPU, Wi-Fi | Log loop times; measure the delay |
+| Shakes only when loaded, or only when empty | The plant changed and the gains didn't | Tune for the worst case, or schedule gains by load |
+| Weaves along a straight path | Lookahead too short for the latency | Raise the lookahead (Section 24) |
+
+#### It Drifts
+
+| What you see | Likely cause | Test and fix |
+| :--- | :--- | :--- |
+| Curves gently when told "straight" | Wheel size mismatch, or no wheel speed loop | Calibrate (Section 20) |
+| Heading turns while it's parked | Gyro bias | Average the gyro for a few seconds at startup |
+| Position right, then suddenly jumps | A misread tag, or a false loop closure | Log the innovations; add gating |
+| Turns too far or too little | Wrong track width | The ten-spins test |
+| Fine at first, awful after minutes | Pure dead reckoning | Add something absolute: tags, lidar, a map |
+| Confident and wrong | $Q$ too small; good measurements being gated out | Count the rejections (Section 31) |
+
+#### It Drives into Walls
+
+| What you see | Likely cause | Test and fix |
+| :--- | :--- | :--- |
+| Runs away at full speed at once | Motor or encoder direction reversed: positive feedback | Wheels up; check signs by hand |
+| Overshoots every stop | Windup, or no deceleration limit | Anti-windup; use a motion profile |
+| Clips the inside of corners | Lookahead too long, inflation too small | Shorten one, enlarge the other |
+| Hits only glass, table edges or black objects | The sensor can't see them | Add a second kind of sensor, and a bumper |
+| Turns the wrong way near ±180° | Angle wrap | Wrap every difference (Section 3) |
+| Refuses to move | Start or goal inside an inflated obstacle | Look at the costmap; check the footprint |
+| Fine in simulation, crashes in reality | Delay, slip, friction | Add them to the simulator until it fails the same way |
+
+#### It Reboots, or Acts Haunted
+
+Resets when the motors start: brownout (Section 7). Random I2C errors when moving: motor noise, long wires, missing pull-ups. Works on the bench but not on the floor: a loose connector. Wiggle every wire while it's running, wheels up. It's embarrassing how often that's the answer.
+
+#### The Five-Minute Triage
+
+1. **Stop, and save the log** before restarting anything.
+2. **What changed** since it last worked? Undo that.
+3. **Plot setpoint against measurement** for the lowest loop. Then the next one up.
+4. **Check units and signs** by moving the robot by hand and watching the numbers.
+5. **Change one thing,** and predict the result before you test it. If the prediction's wrong, your idea of the problem is too.
+
+> **Try It Yourself (8 mins):** Diagnose these, naming the layer and your first test. (a) A robot tracks its speed setpoints perfectly but always ends up 10% short. (b) An arm holds position with a faint buzz that disappears when you hold it lightly with your hand. (c) A robot that worked for months starts to weave on the day the team adds video streaming.
+
+### 40. Where to Go Next
+
+You can now size a motor, close a loop with margin to spare, fuse sensors, plan a path, and explain a crash. That's a lot. That's *pro enough*.
+
+#### Three Good Next Projects
+
+1. **Break Trundle.** Add a second robot, camera latency, or slip detection from the exercise in Section 31. It costs nothing, and you'll learn the most from it.
+2. **Build a balancing robot or a two-wheeler.** One IMU, two encoder motors, one evening of wiring and many evenings of Section 13. Reuse the bring-up list from Section 32.
+3. **Run Nav2 in Gazebo,** then put its settings next to this guide's section numbers. By the second day you'll be tuning on purpose.
+
+#### Where the Field Goes Deeper
+
+- **Control:** robust and optimal control, model predictive control, nonlinear and adaptive control. The next real step is a proper course with proofs.
+- **Estimation:** factor graphs, visual-inertial odometry, particle filters.
+- **Manipulation:** grasping, force control, contact-rich tasks.
+- **Fleets:** traffic rules and scheduling for a hundred robots. Surprisingly, it becomes a software and operations problem.
+- **Safety engineering:** functional safety is a career, robots need more people in it, and it pays.
+
+#### Sibling Guides
+
+*Embedded Electronics* and *Electronics Fundamentals* for the hardware underneath; *Building Lasers, Sonar & Sensing Devices* for sensors; *Differential Equations* and *Linear Algebra* for the math; *3D Math & Transformations* for arms and cameras; *Signal Processing* for filters; *3D Printing & CAD* for brackets; and *Python* for everything in between.
+
+Robots are humbling. They'll find the one case you didn't think of and demonstrate it in front of your boss. But the first time something you built looks around, decides, and trundles off to do the right thing by itself, you'll understand why people put up with all that. Go and build something that moves.
+
+> **Try It Yourself (as long as you like):** Write down the robot you want to build, in one sentence. Then write its requirements table (Section 25), size its motors (Section 5), and list the three ways it's most likely to fail (Section 31). You now have a better plan than most robots ever get.
