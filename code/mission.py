@@ -5,14 +5,14 @@ Run:  uv run --no-project --with numpy python mission.py
 import math
 from dataclasses import dataclass, field
 import numpy as np
-from control import PID, PurePursuit
+from controllers import PID, PurePursuit
 from estimate import EKF, Odometry
 from plan import plan_path
 from robot import NOMINAL, Robot, World, wrap
 
 DOCK, PACKING = (1.0, 0.8, 0.0), (9.6, 7.0)
 SIM_DT, LOOP_DT, NAV_EVERY, CAMERA_EVERY = 0.001, 0.01, 5, 10       # 1 kHz, 100, 20 and 10 Hz
-KP, KI = 1.16, 6.4                                                  # wheel loop, Section 27
+KP, KI = 1.0, 5.6                                                   # wheel loop, Section 27
 VOLTS_PER_RAD_S = NOMINAL.kt * NOMINAL.ratio                        # feedforward: back-EMF
 SPILL = (3.0, 2.4, 5.0, 4.0, 0.45)                                  # wet floor in the middle aisle
 
