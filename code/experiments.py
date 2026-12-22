@@ -13,5 +13,5 @@ for name, options in RUNS.items():
     ok = [r for r in runs if r.outcome == "arrived"]
     worst = max(r.errors(which).max() for r in runs) * 100
     miss = f"{np.median([goal_miss(r) for r in ok]) * 100:4.1f} cm" if ok else "   --  "
-    print(f"{name:20} {dict(Counter(r.outcome for r in runs))}  median goal miss {miss}  "
-          f"worst estimate error {worst:5.1f} cm")
+    counts = ", ".join(f"{k} {n}" for k, n in Counter(r.outcome for r in runs).items())
+    print(f"{name:18} {counts:30} median miss {miss}  worst error {worst:5.1f} cm")

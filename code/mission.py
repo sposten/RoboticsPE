@@ -22,7 +22,7 @@ class Result:
     outcome: str = "timeout"
     time: float = 0.0
     log: dict = field(default_factory=lambda: {k: [] for k in
-                      ("t", "true", "ekf", "odo", "sigma", "clear", "cmd", "amps")})
+                      ("t", "true", "ekf", "odo", "sigma", "rejected", "clear", "cmd", "amps")})
     path: list = None
     ekf: EKF = None
 
@@ -87,7 +87,7 @@ def drive(world=None, start=DOCK, goal=PACKING, seed=0, use="ekf", slick=None,
         if k % NAV_EVERY == 0:
             for key, val in (("t", k * LOOP_DT), ("true", (robot.x, robot.y, robot.th)),
                              ("ekf", tuple(ekf.x[:3])), ("odo", tuple(odo.pose)),
-                             ("sigma", ekf.sigma_xy), ("clear", clear), ("cmd", (v_cmd, w_cmd)),
+                             ("sigma", ekf.sigma_xy), ("rejected", ekf.total_rejected), ("clear", clear), ("cmd", (v_cmd, w_cmd)),
                              ("amps", tuple(robot.amps))):
                 res.log[key].append(val)
         res.time = (k + 1) * LOOP_DT
@@ -109,9 +109,8 @@ def goal_miss(r, goal=PACKING):
 
 def report(name, r, which="ekf"):
     e = r.errors(which) * 100
-    print(f"{name:20} {r.outcome:15} {r.time:5.1f} s | goal miss {goal_miss(r) * 100:5.1f} cm | "
-          f"estimate rms {np.sqrt(np.mean(e**2)):5.1f}, max {e.max():5.1f} cm | "
-          f"closest {min(r.log['clear']) * 100:4.1f} cm")
+    print(f"{name:20} {r.outcome:15} {r.time:5.1f} s | miss {goal_miss(r) * 100:5.1f} | "
+          f"rms {np.sqrt(np.mean(e**2)):5.1f} max {e.max():5.1f} | gap {min(r.log['clear']) * 100:4.1f} cm")
 
 
 RUNS = {

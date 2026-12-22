@@ -12,7 +12,7 @@ Here's the layout. **Part 1** covers what a robot is, how not to get hurt by one
 
 **Prerequisites:** high-school algebra and trigonometry, a little Python, and the idea of a derivative. Matrices appear from Section 17 on; *The "Pro Enough" Guide to Linear Algebra* covers what you need.
 
-**What was and wasn't tested:** every Python example was run for this edition, and the output shown is real output. Nothing here was built in hardware: Trundle exists only in simulation, and its parts list in Section 32 is a plan, not a build report. The ROS 2 and microcontroller snippets are marked with how far each was checked.
+**What was and wasn't tested:** every Python example except the ROS 2 node in Section 34 was run for this edition, and the output shown is real output. Nothing here was built in hardware: Trundle exists only in simulation, and its parts list in Section 32 is a plan, not a build report. The ROS 2 and microcontroller snippets are marked with how far each was checked.
 
 *Last updated: December 2026. The control math is decades old and stable. ROS 2 releases, simulator versions, safety standards and anything about robot learning move quickly, so double-check those against the current documentation.*
 
@@ -310,7 +310,7 @@ at the required torque: 1.38 A, and it can still reach 22.1 rad/s
 speed margin 1.38x, using 17% of stall torque
 ```
 
-![Two charts sharing a speed axis. Torque falls in a straight line from 2.7 newton-meters at stall to zero at 26.7 radians per second. The point Trundle needs, 0.465 newton-meters at 16 radians per second, sits well under the line. Output power rises to a peak at half the no-load speed and falls again.](figures/motor_curve.svg)
+![Two charts sharing a speed axis. Torque falls in a straight line from 2.7 newton-meters at stall to zero at 26.7 radians per second. The point Trundle needs, 0.465 newton-meters at 16 radians per second, sits well under the line, inside a hatched band below a quarter of stall torque. Output power rises to a peak at half the no-load speed and falls again.](figures/motor_curve.svg)
 
 *Figure 1. The candidate motor on 12 V. Any point under the solid line is reachable. Points far to the left are reachable only briefly, because the current there cooks the motor.*
 
@@ -377,7 +377,7 @@ Read four numbers on any driver's datasheet: voltage range, **continuous** curre
 Motors are electrically filthy. They pull big surges and spray noise. Your computer wants a perfectly calm 5 V. Split the two early:
 
 ```mermaid
-flowchart LR
+flowchart TD
     B["Battery with protection board"] --> F["Main fuse"] --> S["Power switch"]
     S --> E["E-stop contact or relay"] --> D["Motor driver"] --> M["Motors"]
     S --> R["5 V regulator"] --> C["Computer and microcontroller"]
@@ -958,14 +958,14 @@ def margins(kp, ki):
 
 for name, kp, ki in (("SIMC", 1.0, 5.6), ("Ziegler-Nichols", 2.04, 21.7), ("SIMC x 4", 4.0, 22.4)):
     wc, pm, gm = margins(kp, ki)
-    print(f"{name:16} crossover {wc:5.1f} rad/s  phase margin {pm:5.1f} deg  "
-          f"gain margin {gm:4.2f}x ({20*np.log10(gm):4.1f} dB)  spare delay {np.radians(pm)/wc*1000:4.0f} ms")
+    print(f"{name:16} crossover {wc:4.1f} rad/s  PM {pm:4.1f} deg  "
+          f"GM {gm:4.2f}x ({20*np.log10(gm):4.1f} dB)  spare delay {np.radians(pm)/wc*1000:4.0f} ms")
 ```
 
 ```text
-SIMC             crossover  12.4 rad/s  phase margin  68.6 deg  gain margin 4.24x (12.6 dB)  spare delay   97 ms
-Ziegler-Nichols  crossover  26.5 rad/s  phase margin  34.4 deg  gain margin 1.92x ( 5.6 dB)  spare delay   23 ms
-SIMC x 4         crossover  49.3 rad/s  phase margin   5.1 deg  gain margin 1.06x ( 0.5 dB)  spare delay    2 ms
+SIMC             crossover 12.4 rad/s  PM 68.6 deg  GM 4.24x (12.6 dB)  spare delay   97 ms
+Ziegler-Nichols  crossover 26.5 rad/s  PM 34.4 deg  GM 1.92x ( 5.6 dB)  spare delay   23 ms
+SIMC x 4         crossover 49.3 rad/s  PM  5.1 deg  GM 1.06x ( 0.5 dB)  spare delay    2 ms
 ```
 
 ![Bode plot of the wheel loop. Upper panel: gain falls steadily and crosses 0 decibels at 12.4 radians per second; at 52 radians per second it is 12.6 decibels below, marked as the gain margin. Lower panel: phase starts near minus 90 degrees and falls ever faster because of the delay; at crossover it is 69 degrees above minus 180, marked as the phase margin.](figures/bode.svg)
@@ -992,7 +992,7 @@ Here's how professionals make things move smoothly, and it has less to do with c
 Don't make one controller turn a position error directly into volts. Stack them:
 
 ```mermaid
-flowchart LR
+flowchart TD
     T["Target position"] --> P["Position loop (P)"]
     P -- "speed wanted" --> V["Speed loop (PI)"]
     V -- "current wanted" --> I["Current loop (PI)"]
@@ -1047,13 +1047,13 @@ def move(profiled, D=2.0, dt=0.01):
 
 for name, profiled in (("step", False), ("profile", True)):
     amps, worst, over, final = move(profiled)
-    print(f"{name:8} peak {amps:4.1f} A per motor, worst tracking error {worst*100:5.1f} cm, "
-          f"overshoot {over*100:4.1f} cm, final error {final*100:4.1f} cm")
+    print(f"{name:8} peak {amps:4.1f} A, worst tracking error {worst*100:5.1f} cm, "
+          f"overshoot {abs(over)*100:3.1f} cm, final error {abs(final)*100:3.1f} cm")
 ```
 
 ```text
-step     peak  8.0 A per motor, worst tracking error 200.0 cm, overshoot  0.0 cm, final error -0.0 cm
-profile  peak  0.8 A per motor, worst tracking error   1.1 cm, overshoot -0.0 cm, final error -0.0 cm
+step     peak  8.0 A, worst tracking error 200.0 cm, overshoot 0.0 cm, final error 0.0 cm
+profile  peak  0.8 A, worst tracking error   1.1 cm, overshoot 0.0 cm, final error 0.0 cm
 ```
 
 ![Three stacked charts of a two-meter move over five seconds: position rises along a smooth S shape, speed is a trapezoid that climbs for 1.5 seconds, cruises at 0.6 meters per second and falls again, and acceleration is plus 0.4, then zero, then minus 0.4.](figures/profile.svg)
@@ -1206,7 +1206,7 @@ $$
 \end{aligned}
 $$
 
-$\mathbf{y}$ is the **innovation**, the surprise. $S$ is how much surprise you should expect. Remember those two; they'll save the robot in Section 31.
+$\mathbf{y}$ is the **innovation**, the surprise. $S$ is how much surprise you should expect. Remember those two; they decide the robot's fate in Section 31.
 
 The matrices buy you something remarkable: the filter can estimate things you never measured. Here a cart speeds up and slows down, and a rangefinder measures only its *position*, with 5 cm of noise. The state is position and speed:
 
@@ -1489,7 +1489,7 @@ reach 0.6999 m: elbow   2.0 deg, joint speeds  17.08 rad/s, damped 0.20 rad/s
 IK check: [ 0.45 -0.  ]  torques for 10 N downward: [-4.5  -1.47] N m
 ```
 
-![Left: a two-link arm in three poses reaching along a horizontal line, from well bent to almost straight, each with an ellipse at the hand showing how fast it can move in each direction. The ellipse is round when bent and collapses to a thin vertical sliver when straight. Right: the joint speed needed to move the hand outward at 0.1 meters per second shoots up as the reach nears 0.7 meters; the damped version, dashed, levels off and returns to zero.](figures/arm.svg)
+![Left: a two-link arm in three poses reaching along a horizontal line, from well bent to almost straight, each with an ellipse at the hand showing how fast it can move in each direction. The ellipse is fat when bent and collapses to a thin vertical sliver when straight. Right: the joint speed needed to move the hand outward at 0.1 meters per second shoots up as the reach nears 0.7 meters; the damped version, dashed, levels off and returns to zero.](figures/arm.svg)
 
 *Figure 11. The arm losing a direction. Near full reach the hand can barely move outward, however fast the joints turn.*
 
@@ -1548,7 +1548,7 @@ open floor observed: 79%, deep inside racks: 0%
 open-floor cells correctly marked free: 100.0%
 ```
 
-![Occupancy grid of the warehouse seen from above. Open floor is light, the outlines of four racks and the outer walls are dark, and the insides of the racks stay mid-gray because no beam ever entered them. Small crosses mark the eleven places where the robot scanned.](figures/occupancy.svg)
+![Occupancy grid of the warehouse seen from above. Open floor is light, the outlines of four racks and the outer walls are dark, and the insides of the racks, plus the strip behind the top one, stay mid-gray because no beam ever reached them. Small crosses mark the eleven places where the robot scanned.](figures/occupancy.svg)
 
 *Figure 12. A map built from eleven simulated lidar scans at known poses. Mid-gray means "never seen," which isn't the same as "empty."*
 
@@ -2017,11 +2017,13 @@ for name in ("odometry only", "EKF"):
 ```
 
 ```text
-odometry only        COLLISION        16.3 s | goal miss 347.7 cm | estimate rms  26.0, max  54.7 cm | closest  0.4 cm
-EKF                  arrived          24.9 s | goal miss   2.0 cm | estimate rms   1.7, max   6.1 cm | closest 14.5 cm
+odometry only        COLLISION        16.3 s | miss 347.7 | rms  26.0 max  54.7 | gap  0.4 cm
+EKF                  arrived          24.9 s | miss   2.0 | rms   1.7 max   6.1 | gap 14.5 cm
 ```
 
-![Map of the warehouse from above with hatched racks and small numbered squares for wall tags. The planned route is a thin dashed line from the dock at the lower left, through the middle aisle, up past a rack and right to the packing table. The EKF-steered robot's true track, a solid line, follows it closely to the goal. The odometry-steered track, dash-dotted, drifts off in the middle aisle and ends at a cross on the side of a rack.](figures/mission.svg)
+`miss` is how far from the goal it stopped, `rms` and `max` describe the position estimate's error, and `gap` is the closest it came to anything, all in centimeters.
+
+![Map of the warehouse from above with hatched racks and small open squares for wall tags. The planned route is a thin dashed line from the dock at the lower left, through the middle aisle, up past a rack and right to the packing table. The EKF-steered robot's true track, a solid line, follows it closely to the goal. The odometry-steered track, dash-dotted, drifts off in the middle aisle and ends at a cross on the side of a rack.](figures/mission.svg)
 
 *Figure 16. Two runs of the same mission. Only the source of the pose estimate differs.*
 
@@ -2034,8 +2036,8 @@ With the EKF, it arrives in 24.9 s and stops 2 cm from the goal, never closer th
 Random noise has good days. So run each configuration with 30 different noise seeds and count (`code/experiments.py`, about half a minute):
 
 ```text
-odometry only        {'COLLISION': 30}  median goal miss    --    worst estimate error  54.7 cm
-EKF                  {'arrived': 30}  median goal miss  1.9 cm  worst estimate error  10.4 cm
+odometry only      COLLISION 30                   median miss    --    worst error  54.7 cm
+EKF                arrived 30                     median miss  1.9 cm  worst error  10.4 cm
 ```
 
 Thirty out of thirty for the EKF, and zero out of thirty for odometry. Look at that last number, though: 10.4 cm, on one of the seeds. Our requirement said "within 10 cm at all times." **So strictly speaking, we failed a requirement,** by 4 mm, in a run that still arrived safely. A single demonstration would never have shown it. Now there's an honest engineering decision to make: add a tag in the middle aisle, or argue that 12 cm is safe and change the requirement *on the record*. What you don't do is quietly drop the seed.
@@ -2074,9 +2076,9 @@ print(f"{run.outcome} at {run.time:.1f} s; {run.ekf.total_rejected} tag sighting
 COLLISION at 14.8 s; 34 tag sightings were thrown away as impossible
 ```
 
-![Map of the middle aisle with the wet zone shown as a dotted box. The solid true track enters the wet zone and falls behind; the dashed believed track runs ahead to the end of the aisle and turns the corner. The true robot, still in the aisle, makes the same turn and ends at a cross against the rack above it. Thin gray lines join the two tracks at matching times, growing from nothing to 1.6 meters.](figures/failure.svg)
+![Upper panel: map of the middle aisle with the wet zone shown as a dotted box. The solid true track enters the wet zone and falls behind; the dashed believed track runs ahead to the end of the aisle and turns the corner. The true robot, still in the aisle, makes the same turn and ends at a cross against the rack above it. Lower panel: distance along the aisle against time. The two lines split when the wheels start slipping and are 1.5 meters apart at 13 seconds; a dotted line marks the first rejected tag, at about 11 seconds.](figures/failure.svg)
 
-*Figure 17. Truth and belief during the failed run. Thin gray lines connect the two at the same moment.*
+*Figure 17. Truth (solid) and belief (dashed) during the failed run: on the map, and along the aisle over time.*
 
 #### The Autopsy
 
@@ -2107,19 +2109,19 @@ report("same, on a dry floor", drive(slip_noise=0.15))
 ```
 
 ```text
-EKF, wet floor       COLLISION        14.8 s | goal miss 540.5 cm | estimate rms  77.4, max 164.3 cm | closest  1.1 cm
-+ stop field         protective stop  15.8 s | goal miss 550.8 cm | estimate rms  85.9, max 164.5 cm | closest 10.8 cm
-+ filter recovery    arrived          28.6 s | goal miss   1.6 cm | estimate rms  24.7, max 103.1 cm | closest  7.6 cm
-honest slip noise    arrived          27.7 s | goal miss   1.6 cm | estimate rms  18.5, max  90.2 cm | closest 14.3 cm
-same, on a dry floor arrived          24.9 s | goal miss   2.3 cm | estimate rms   2.5, max   9.6 cm | closest 15.2 cm
+EKF, wet floor       COLLISION        14.8 s | miss 540.5 | rms  77.4 max 164.3 | gap  1.1 cm
++ stop field         protective stop  15.8 s | miss 550.8 | rms  85.9 max 164.5 | gap 10.8 cm
++ filter recovery    arrived          28.6 s | miss   1.6 | rms  24.7 max 103.1 | gap  7.6 cm
+honest slip noise    arrived          27.7 s | miss   1.6 | rms  18.5 max  90.2 | gap 14.3 cm
+same, on a dry floor arrived          24.9 s | miss   2.3 | rms   2.5 max   9.6 | gap 15.2 cm
 ```
 
 And over 30 seeds each:
 
 ```text
-EKF, wet floor       {'COLLISION': 30}  median goal miss    --    worst estimate error 166.1 cm
-+ stop field         {'protective stop': 30}  median goal miss    --    worst estimate error 166.3 cm
-+ filter recovery    {'arrived': 29, 'protective stop': 1}  median goal miss  2.0 cm  worst estimate error 105.7 cm
+EKF, wet floor     COLLISION 30                   median miss    --    worst error 166.1 cm
++ stop field       protective stop 30             median miss    --    worst error 166.3 cm
++ filter recovery  arrived 29, protective stop 1  median miss  2.0 cm  worst error 105.7 cm
 ```
 
 The stop field turns every crash into a safe stop. The robot is still lost, but nobody's hurt and the tote is intact. Filter recovery then turns 29 of the 30 stops into completed deliveries, and the last one into a stop. Changing the slip noise alone also works here, and it costs a little accuracy on a dry floor: the worst error there goes from 6.1 to 9.6 cm. A real robot should have all three.
@@ -2323,7 +2325,7 @@ ROS 2 releases have alphabetical names and come out every May. The long-term sup
 #### The Ideas
 
 ```mermaid
-flowchart LR
+flowchart TD
     CAM["camera node"] -- "/image" --> TAG["tag detector node"]
     TAG -- "/tags" --> EKF["localization node"]
     DRV["base driver node"] -- "/odom, /imu" --> EKF
@@ -2593,13 +2595,13 @@ Take a breath, press stop, and don't touch the gains yet. Almost every robot pro
 
 ```mermaid
 flowchart TD
-    A["Something's wrong"] --> B{"Power steady, no resets?"}
-    B -- "no" --> B1["Wiring, battery, regulator (Section 7)"]
-    B -- "yes" --> C{"Sensors sane with the robot parked?"}
+    A["Something's wrong"] --> B["Power steady, no resets?"]
+    B -- "no" --> B1["Wiring, battery, regulator: §7"]
+    B -- "yes" --> C["Sensors sane with the robot parked?"]
     C -- "no" --> C1["Mounting, units, signs, noise (Sections 8 and 9)"]
-    C -- "yes" --> D{"Wheels or joints follow their setpoints?"}
+    C -- "yes" --> D["Wheels or joints follow their setpoints?"]
     D -- "no" --> D1["Inner loop: gains, delay, saturation (Sections 12 to 16)"]
-    D -- "yes" --> E{"Does the estimated pose match a tape measure?"}
+    D -- "yes" --> E["Does the estimated pose match a tape measure?"]
     E -- "no" --> E1["Calibration, slip, filter tuning (Sections 18 to 20, 31)"]
     E -- "yes" --> F["Map, planner or follower (Sections 22 to 24)"]
 ```
@@ -2677,3 +2679,509 @@ You can now size a motor, close a loop with margin to spare, fuse sensors, plan 
 Robots are humbling. They'll find the one case you didn't think of and demonstrate it in front of your boss. But the first time something you built looks around, decides, and trundles off to do the right thing by itself, you'll understand why people put up with all that. Go and build something that moves.
 
 > **Try It Yourself (as long as you like):** Write down the robot you want to build, in one sentence. Then write its requirements table (Section 25), size its motors (Section 5), and list the three ways it's most likely to fail (Section 31). You now have a better plan than most robots ever get.
+
+## Appendix A: The "Pro Enough" Robotics & Control Cheat Sheet
+
+### Safety and Bring-Up
+
+| Job | Rule or formula |
+| :--- | :--- |
+| Stopping distance | $d = v\,t_\text{react} + v^2/(2a)$ |
+| Kinetic energy | $\tfrac12 mv^2$ |
+| First power-on | Wheels up, low voltage limit, a hand on the stop |
+| E-stop | Cuts motor power, wired normally closed, release doesn't restart |
+| Watchdog | No fresh command for about 200 ms: stop the motors and reset the PID |
+| Battery | Fuse near the positive terminal; LiPo 4.2 V full, don't go much below 3 V per cell |
+| Bring-up order | Power, encoders by hand, motors open loop, watchdog, wheel loops, system ID, odometry, tags, EKF, autonomy |
+
+### Conventions and Units
+
+| Thing | Convention |
+| :--- | :--- |
+| Robot frame | X forward, Y left, Z up; counterclockwise is positive |
+| Angles | Radians in code; wrap every difference with `atan2(sin(d), cos(d))` |
+| Speed | 1 rad/s = 9.55 rpm |
+| Wheel | $v = \omega r$ |
+| Encoder distance per count | $2\pi r\,/\,(\text{pulses} \times 4 \times \text{gear ratio})$ |
+
+### Motors and Gears
+
+| Quantity | Formula |
+| :--- | :--- |
+| Torque and speed after gears | $\tau_\text{out} = \eta N\tau$, $\ \omega_\text{out} = \omega/N$ |
+| Force to move a robot | $F = mg\sin\alpha + C_{rr}\,mg + ma$ |
+| Wheel torque, 2 driven wheels | $\tau = Fr/2$ |
+| Motor voltage | $V = IR + K_e\omega$ |
+| Motor torque | $\tau = K_tI$ (in SI units $K_t = K_e$) |
+| Stall current | $V/R$ |
+| Peak power | At half of no-load speed |
+| Continuous load | Stay under about a quarter of stall torque |
+| Supply sag | $V = V_\text{rest} - I\,R_\text{pack}$ |
+
+### Control
+
+| Job | Formula or rule |
+| :--- | :--- |
+| PID | $u = K_pe + K_i\int e\,dt + K_d\,\dv{e}{t}$ |
+| Convert forms | $K_i = K_p/T_i$, $\ K_d = K_pT_d$ |
+| First-order plant | $G(s) = K/(\tau_ms + 1)$; 63% of the way after $\tau_m$, 98% after $4\tau_m$ |
+| SIMC PI | $K_p = \tau_m/\big(K(\tau_c + \theta)\big)$, $\ T_i = \min(\tau_m,\ 4(\tau_c + \theta))$ |
+| Tight but safe | $\tau_c = \theta$; larger is calmer |
+| Damping and frequency from a pole $-\sigma \pm j\omega_d$ | $\omega_n = \sqrt{\sigma^2 + \omega_d^2}$, $\ \zeta = \sigma/\omega_n$, settles in about $4/\sigma$ |
+| Phase lost to delay | $57.3\,\omega\,\theta$ degrees |
+| Delay you can still afford | Phase margin in radians, divided by $\omega_c$ |
+| Healthy margins | Gain at least 2 (6 dB), phase 45° to 70° |
+| Cascade | Inner loop 3 to 10 times faster; tune from the inside out |
+| Trapezoidal move | $t = D/v + v/a$ if $D \ge v^2/a$, otherwise a triangle with peak $\sqrt{Da}$ |
+| Bryson's rule | $Q_{ii} = 1/(\text{largest OK error})^2$, $\ R_{ii} = 1/(\text{largest OK effort})^2$ |
+
+| PID checklist in code | Why |
+| :--- | :--- |
+| Fixed time step, `dt` in the math | Gains keep their meaning |
+| Derivative on the measurement, filtered | No kick, less noise |
+| Clamp the output, with anti-windup | Fast recovery from saturation |
+| Reset on enable and after a timeout | No stale integral |
+| Feedforward first, PID for the rest | Fast *and* gentle |
+
+### Estimation
+
+| Job | Formula |
+| :--- | :--- |
+| One-number Kalman update | $K = P/(P + R)$, $\ x \leftarrow x + K(z - x)$, $\ P \leftarrow (1 - K)P$ |
+| Predict | $\mathbf{x} \leftarrow F\mathbf{x}$, $\ P \leftarrow FPF^\top + Q$ |
+| Update | $S = HPH^\top + R$, $\ K = PH^\top S^{-1}$, $\ \mathbf{x} \leftarrow \mathbf{x} + K(\mathbf{z} - H\mathbf{x})$ |
+| Outlier gate | Reject if $\mathbf{y}^\top S^{-1}\mathbf{y} > 13.8$ (two measurements, 99.9%) |
+| Averaging $n$ samples | Random noise shrinks by $\sqrt n$; bias doesn't |
+| Heading error | 1° costs 1.7 cm sideways per meter |
+| Log-odds | $\ell = \ln\big(p/(1 - p)\big)$, $\ p = 1/(1 + e^{-\ell})$ |
+
+### Moving Around
+
+| Job | Formula |
+| :--- | :--- |
+| Differential drive | $v = (v_R + v_L)/2$, $\ \omega = (v_R - v_L)/b$ |
+| Back to wheel speeds | $v_{R,L} = v \pm \omega b/2$ |
+| Turning radius | $R = v/\omega$ |
+| Track calibration | $b_\text{new} = b_\text{old} \times \text{turns commanded}/\text{turns made}$ |
+| Joint speeds and forces | $\dot{\mathbf{x}} = J\dot{\mathbf{q}}$, $\ \boldsymbol\tau = J^\top\mathbf{F}$ |
+| Pure pursuit | $\kappa = 2y/L^2$, $\ \omega = v\kappa$ |
+| Speed in a curve | $v \le \sqrt{a_\text{lat}R}$ |
+| A* | Expand the smallest $f = g + h$, where $h$ never overestimates |
+| Inflation | Robot radius plus your error budget |
+| Rule of three | $n$ runs with no failure: the true rate is probably below $3/n$ |
+
+### Everyday ROS 2 Commands
+
+*From the official documentation; not run for this edition (Section 34).*
+
+| Job | Command |
+| :--- | :--- |
+| Load ROS in this terminal | `source /opt/ros/lyrical/setup.bash` |
+| List nodes, topics | `ros2 node list`, `ros2 topic list` |
+| Watch a topic, measure its rate | `ros2 topic echo /odom`, `ros2 topic hz /odom` |
+| Check QoS settings | `ros2 topic info /scan --verbose` |
+| Read or set a parameter | `ros2 param get NODE NAME`, `ros2 param set NODE NAME VALUE` |
+| Record, replay | `ros2 bag record -a`, `ros2 bag play DIRECTORY` |
+| Build a workspace | `colcon build --symlink-install` |
+| Start several nodes | `ros2 launch PACKAGE FILE` |
+
+### Five-Minute Triage
+
+1. Stop, and save the log.
+2. What changed?
+3. Plot setpoint against measurement for the lowest loop, then go up.
+4. Check units and signs by moving the robot by hand.
+5. Change one thing, and predict the result first.
+
+## Appendix B: The "Pro Enough" Glossary
+
+### A
+
+- **A\*:** a shortest-path search on a graph or grid that uses a heuristic to look toward the goal first.
+- **Absolute encoder:** an encoder that knows its angle at power-up, without a homing move.
+- **Accelerometer:** a sensor that measures acceleration, including the constant pull of gravity.
+- **Ackermann steering:** car-style steering, with the front wheels turning at slightly different angles.
+- **Action (ROS):** a long-running request that reports progress and can be canceled.
+- **Actuator:** anything that turns energy into motion: a motor, a pneumatic cylinder, a hobby servo.
+- **Admissible heuristic:** a cost-to-go guess that never overestimates; A* needs one to guarantee the shortest path.
+- **AMCL (Adaptive Monte Carlo Localization):** a particle filter that locates a robot on a known map.
+- **AMR (Autonomous Mobile Robot):** a mobile robot that plans its own route instead of following a fixed track.
+- **Anti-windup:** any method that keeps the integral term from growing while the actuator is saturated.
+- **AprilTag:** a family of printed square markers that a camera can identify and locate.
+- **ArduPilot:** open-source autopilot software for drones, planes, rovers and boats.
+- **ArUco:** another family of printed square markers, supported directly by OpenCV.
+
+### B
+
+- **Back-calculation:** an anti-windup method that feeds the clipped part of the output back into the integral.
+- **Back-EMF:** the voltage a spinning motor generates against its supply, proportional to speed.
+- **Backdrivable:** able to be moved by pushing on the output.
+- **Backlash:** the small free play when a gear train changes direction.
+- **Bandwidth:** roughly, the highest frequency a loop can follow.
+- **Behavior tree:** a tree of tasks and checks, ticked many times a second, that decides what a robot does.
+- **BehaviorTree.CPP:** an open-source C++ library for behavior trees.
+- **Bias:** a constant or slowly changing sensor error that averaging can't remove.
+- **BLDC (Brushless DC) motor:** a motor whose currents are switched by electronics instead of brushes.
+- **Bode plot:** two graphs, gain and phase, against frequency.
+- **Brownout:** a supply dip that resets electronics.
+- **Bryson's rule:** a starting point for LQR weights: one over the square of the largest acceptable value.
+- **Buck regulator:** an efficient circuit that steps a voltage down.
+- **Bumpless transfer:** switching a controller on without a jump in its output.
+
+### C
+
+- **Cascade:** loops inside loops, where the outer one sets the target of the inner one.
+- **Closed-loop:** control that measures its result and corrects.
+- **colcon:** the command that builds ROS 2 workspaces.
+- **Collaborative application:** the current standards' term for a task that people and a robot share safely.
+- **Commutation:** switching current between motor windings as the rotor turns.
+- **Conditional integration:** anti-windup by pausing the integral while the output is saturated.
+- **Configuration space:** the space of everything a robot can choose: for an arm, its joint angles.
+- **Costmap:** a grid where each cell holds how undesirable it is to be there.
+- **Covariance:** a matrix describing the uncertainty of several estimates and how they're linked.
+- **Crossover frequency:** where the loop gain equals 1; roughly the loop's speed.
+- **Cycloidal gearbox:** a compact high-ratio reducer that tolerates shocks.
+
+### D
+
+- **Damped least squares:** an inverse for Jacobians that stays calm near singularities.
+- **Damping ratio ($\zeta$):** how quickly a wobble dies; 1 means no overshoot.
+- **Dead reckoning:** estimating position only by adding up your own motion.
+- **Dead time:** delay before anything happens at the output.
+- **Deadband:** a small zone around zero that a controller or motor ignores.
+- **Decibel (dB):** a logarithmic gain unit; $20\log_{10}$ of a ratio.
+- **Derivative kick:** the output spike when a setpoint step goes through the D term.
+- **Differential drive:** steering with two independently driven wheels.
+- **Dijkstra's algorithm:** shortest-path search without a heuristic.
+- **Domain randomization:** varying a simulator's physics so that a controller can't rely on exact values.
+- **DWA (Dynamic Window Approach):** a local planner that tries reachable velocities and scores them.
+
+### E
+
+- **EKF (Extended Kalman Filter):** a Kalman filter for curved models, linearized at the current estimate.
+- **Encoder:** a sensor that measures rotation.
+- **Error budget:** a list of how much each part of a system may contribute to the total error.
+- **E-stop (Emergency Stop):** a control that removes motion power, independent of software.
+
+### F
+
+- **FAA (Federal Aviation Administration):** the US aviation regulator, which also sets the drone rules.
+- **Fallback:** a behavior tree node that tries its children until one doesn't fail.
+- **Fast DDS:** the default ROS 2 communication layer in Lyrical.
+- **Feedback:** using the measured result to correct the output.
+- **Feedforward:** acting on what you already know, before any error appears.
+- **Fiducial tag:** a printed marker with a known size and ID, used for locating.
+- **Finite state machine (FSM):** named states with rules for moving between them.
+- **First-order lag:** a system that approaches its final value exponentially.
+- **FK (Forward Kinematics):** from joint angles to hand position.
+- **FOC (Field-Oriented Control):** smooth brushless motor control that keeps current at the most useful angle.
+- **FOPDT (First-Order Plus Dead Time):** the three-number plant model: gain, time constant, delay.
+- **Foxglove:** a tool for viewing robot data and logs.
+
+### G
+
+- **Gain margin:** how much the loop gain could grow before instability.
+- **Gazebo:** an open-source robot simulator closely tied to ROS.
+- **Gearmotor:** a motor with a gearbox attached.
+- **Global shutter:** a camera sensor that exposes all pixels at once.
+- **Graph optimization:** finding the poses that best agree with all relative measurements.
+- **Gyroscope (gyro):** a sensor that measures rotation rate.
+
+### H
+
+- **H-bridge:** four switches that drive a motor both ways.
+- **Hardware in the loop (HIL):** testing the real controller against a simulated robot.
+- **Harmonic (strain wave) gearbox:** a high-ratio, nearly backlash-free reducer.
+- **Heuristic:** in A*, the guess of the remaining cost.
+- **Home switch:** a switch at a known position that gives an incremental encoder its zero.
+- **Humble Hawksbill:** the ROS 2 LTS release of 2022.
+- **Hybrid A\*:** A* over positions *and* headings, for vehicles that can't turn on the spot.
+
+### I
+
+- **I2C (Inter-Integrated Circuit):** a two-wire bus for short connections between chips.
+- **IK (Inverse Kinematics):** from hand position to joint angles.
+- **Imitation learning:** training a policy on human demonstrations.
+- **IMU (Inertial Measurement Unit):** a gyro and accelerometer in one chip, sometimes with a magnetometer.
+- **Inflation:** growing obstacles by the robot's radius plus a margin.
+- **Innovation:** the difference between a measurement and its prediction.
+- **Isaac Sim:** NVIDIA's robot simulator with ray-traced sensors.
+- **ISO (International Organization for Standardization):** publisher of the main robot safety standards.
+
+### J
+
+- **Jacobian:** the matrix of slopes that links small input changes to small output changes.
+- **Jazzy Jalisco:** the ROS 2 LTS release of 2024.
+- **Jerk:** the rate of change of acceleration.
+- **Joseph form:** a covariance update that stays valid in the face of rounding errors.
+
+### K
+
+- **Kalman filter:** the optimal blend of prediction and measurement for linear systems with Gaussian noise.
+- **Kalman gain:** how far the filter moves toward a measurement.
+- **Kinematics:** the geometry of motion, without forces.
+
+### L
+
+- **LeRobot:** an open-source library for robot learning.
+- **Lidar:** a sensor that measures distance with laser light.
+- **LiFePO4 (Lithium Iron Phosphate):** a heavier, more tolerant lithium battery chemistry.
+- **LiPo (Lithium Polymer):** a light, powerful battery type that needs careful handling.
+- **Localization:** estimating where a robot is on a map.
+- **Lockout/tagout:** the workplace procedure for isolating a machine's energy during service.
+- **Log-odds:** a way of writing probability so that evidence can simply be added.
+- **Lookahead distance:** how far ahead on the path a follower aims.
+- **Loop closure:** recognizing a place and using that to correct a map.
+- **Loop gain:** everything a signal is multiplied by in one trip around the loop.
+- **Low-pass filter:** a filter that removes fast changes and adds delay.
+- **LQG (Linear-Quadratic-Gaussian):** LQR combined with a Kalman filter.
+- **LQR (Linear-Quadratic Regulator):** state feedback that minimizes a weighted sum of error and effort.
+- **LTS (Long-Term Support):** a release that gets fixes for years.
+- **Lyrical Luth:** the ROS 2 LTS release of 2026.
+
+### M
+
+- **Magnetometer:** a sensor that measures magnetic fields; a compass, when nothing disturbs it.
+- **Mahalanobis distance:** distance measured in units of expected uncertainty.
+- **Manipulator:** a robot arm.
+- **MCAP:** an open log file format, the default for ROS 2 recordings.
+- **Mecanum wheel:** a wheel with angled rollers that lets a robot move sideways.
+- **micro-ROS:** ROS 2 for microcontrollers.
+- **Microstep:** driving a stepper between its full steps.
+- **Motion profile:** a planned position, speed and acceleration for every instant of a move.
+- **Motor driver:** the power electronics between a controller and a motor.
+- **MoveIt 2:** the ROS 2 framework for planning arm motion.
+- **MPC (Model Predictive Control):** repeatedly optimizing the next stretch of motion and applying the first bit.
+- **MPPI (Model Predictive Path Integral):** MPC by simulating many random control sequences and blending the good ones.
+- **MuJoCo:** a fast open-source physics simulator, good at contact.
+
+### N
+
+- **Nav2:** the ROS 2 navigation stack.
+- **No-load speed:** how fast a motor spins with nothing attached.
+- **Node:** a ROS program with one job.
+- **Nonholonomic:** unable to move in some direction directly, like a car sideways.
+- **Normally closed:** a contact that conducts until it's operated, so a broken wire looks like a press.
+
+### O
+
+- **Observer:** a model running beside the plant, corrected by measurements, that estimates hidden states.
+- **Occupancy grid:** a map of cells, each with a probability of being occupied.
+- **Odometry:** position estimated from wheel motion.
+- **Omni wheel:** a wheel with rollers around its rim that can slide sideways.
+- **Open-loop:** control without measuring the result.
+- **OpenCV:** the widely used open-source computer vision library.
+- **OpenVLA:** an open vision-language-action model.
+- **OSHA (Occupational Safety and Health Administration):** the US workplace safety agency.
+- **Outlier:** a measurement that's wildly wrong rather than merely noisy.
+- **Overshoot:** going past the target before settling.
+
+### P
+
+- **Part 107:** the FAA rules for non-recreational small drones.
+- **Particle filter:** an estimator that keeps many guesses and lets measurements choose among them.
+- **Phase margin:** how many degrees of extra lag the loop can take at crossover.
+- **PID (Proportional-Integral-Derivative):** feedback from present, accumulated and changing error.
+- **Planetary gearbox:** a compact gearbox with several gears orbiting a central one.
+- **Plant:** the thing being controlled.
+- **PMSM (Permanent Magnet Synchronous Motor):** a brushless motor designed for smooth sinusoidal currents.
+- **Pneumatic:** powered by compressed air.
+- **Pole:** a value of $s$ that makes a transfer function's denominator zero; it sets how the system behaves on its own.
+- **Pose:** position plus orientation.
+- **Pose graph:** poses connected by relative measurements, used in SLAM.
+- **Process variable:** the measured value that a controller tries to bring to the setpoint.
+- **Protective stop:** an automatic stop triggered by a sensor.
+- **Pure pursuit:** a path follower that steers along an arc toward a point ahead.
+- **PWM (Pulse-Width Modulation):** fast on-off switching that acts like an adjustable voltage.
+- **PX4:** an open-source drone autopilot.
+- **py_trees:** an open-source Python library for behavior trees.
+- **python-control:** a Python library for control analysis.
+
+### Q
+
+- **QoS (Quality of Service):** ROS 2 settings for how messages are delivered.
+- **Quadrature:** two encoder signals a quarter cycle apart, which reveal direction.
+
+### R
+
+- **Regulated pure pursuit:** pure pursuit that slows for curves and obstacles.
+- **Relay test:** finding a loop's ultimate gain by switching the output on and off.
+- **Remote ID:** a broadcast by drones of their identity and location, like a license plate.
+- **RL (Reinforcement Learning):** learning by trial and reward.
+- **robot_localization:** a ROS package with ready-made EKF and UKF fusion.
+- **Root locus:** a map of how the closed-loop poles move as a gain grows.
+- **ROS 2 (Robot Operating System 2):** libraries, tools and conventions for building robot software.
+- **ros2_control:** the ROS 2 framework for hardware and real-time controllers.
+- **Routh test:** a pencil-and-paper stability check for polynomials.
+- **RRT (Rapidly-exploring Random Tree):** a planner that grows a random tree through free space.
+- **RRT\*:** an RRT that keeps rewiring itself toward shorter paths.
+- **Rule of three:** no failures in $n$ tries means the rate is probably below $3/n$ (95% confidence).
+- **RViz (rviz2):** the ROS viewer for robots, maps and sensor data.
+
+### S
+
+- **S-curve:** a motion profile with limited jerk.
+- **Saturation:** when an actuator can't give more.
+- **Sequence:** a behavior tree node that runs its children in order until one isn't successful.
+- **Service (ROS):** a request with one reply.
+- **Setpoint:** the value you want.
+- **Shortcut smoothing:** replacing pieces of a planned path with straight lines where they fit.
+- **SIMC (Skogestad's IMC, also read as "simple control"):** tuning rules with one knob, based on a first-order-plus-dead-time model.
+- **SimpleFOC:** an open-source library for field-oriented control.
+- **Singularity:** a pose where an arm loses a direction of motion.
+- **SLAM (Simultaneous Localization and Mapping):** building a map while locating yourself on it.
+- **slam_toolbox:** a ROS 2 package for 2D lidar SLAM.
+- **SmolVLA:** a small open vision-language-action model.
+- **SPI (Serial Peripheral Interface):** a fast short-distance bus between chips.
+- **Stall torque:** a motor's torque when it's held still.
+- **Stanley controller:** a path follower that steers by the front axle's heading and sideways error.
+- **State space:** describing a system with first-order matrix equations.
+- **Statically stable:** balanced even when frozen in place.
+- **Stepper motor:** a motor that moves in fixed steps.
+- **Stiction:** friction that must be broken before motion starts.
+- **Stop field:** a zone ahead of a robot that triggers a stop when something's in it.
+- **Support polygon:** the area enclosed by a robot's contact points with the ground.
+- **System identification (system ID):** finding a model's numbers from recorded data.
+
+### T
+
+- **tf2:** the ROS 2 library that tracks coordinate frames over time.
+- **Time constant ($\tau_m$):** the time to cover 63% of a step.
+- **Time-of-flight sensor:** a sensor that measures distance by timing light.
+- **Topic:** a named stream of messages in ROS.
+- **Track:** the distance between the left and right wheels.
+- **Transfer function:** the ratio of output to input, written in terms of $s$.
+- **Trapezoidal profile:** speed up, cruise, slow down.
+- **TRUST (The Recreational UAS Safety Test):** the free test US hobby drone pilots must pass.
+
+### U
+
+- **UKF (Unscented Kalman Filter):** a Kalman filter that handles curves by pushing sample points through them.
+- **Ultimate gain ($K_u$):** the proportional gain at which a loop just keeps oscillating.
+- **UMBmark:** a square-driving test for calibrating odometry, from the University of Michigan.
+
+### V
+
+- **VLA (Vision-Language-Action model):** a network that turns images and an instruction into robot motion.
+- **Visual SLAM:** SLAM with cameras.
+
+### W
+
+- **Watchdog:** a timer that forces a safe state when it isn't refreshed.
+- **Webots:** an open-source robot simulator popular in teaching.
+- **Whole-body controller:** software that turns desired forces and motions into torques for every joint.
+- **Windup:** the integral term growing uselessly while the actuator is saturated.
+- **Worm gear:** a high-ratio gear that usually can't be backdriven.
+
+### X, Y, Z
+
+- **Yaw:** rotation about the vertical axis; for a floor robot, its heading.
+- **Zenoh:** a communication protocol available as an alternative ROS 2 middleware.
+- **Ziegler–Nichols:** classic, aggressive PID tuning rules from 1942.
+
+## Appendix C: Where to Learn More
+
+### Books
+
+- **Modern Robotics** (Kevin Lynch and Frank Park): arms, kinematics and motion planning done with care. The authors offer a free PDF and video lectures.
+- **Feedback Systems** (Karl Johan Åström and Richard Murray): the best next step after Part 3. Free online.
+- **Probabilistic Robotics** (Sebastian Thrun, Wolfram Burgard and Dieter Fox): the classic on localization and mapping.
+- **Introduction to Autonomous Mobile Robots** (Siegwart, Nourbakhsh and Scaramuzza): wheels, sensors and navigation in one place.
+- **Planning Algorithms** (Steven LaValle): everything about Section 23 and far beyond. Free online.
+- **Robotics, Vision and Control** (Peter Corke): lots of runnable examples; there's a Python edition.
+- **Kalman and Bayesian Filters in Python** (Roger Labbe): a free, friendly book of interactive notebooks.
+- **Behavior Trees in Robotics and AI** (Michele Colledanchise and Petter Ögren): short and clear, with a free preprint.
+- **Underactuated Robotics** and **Robotic Manipulation** (Russ Tedrake): free course notes from MIT, for when you're ready for legs and hands.
+
+### Documentation
+
+- **docs.ros.org:** ROS 2 tutorials. Choose your release in the version menu first.
+- **docs.nav2.org:** navigation, including a good first-time robot setup guide.
+- **gazebosim.org**, **mujoco.readthedocs.io** and **cyberbotics.com** (Webots): simulator docs and examples.
+- **python-control.readthedocs.io:** Bode plots, root loci and LQR in Python.
+- **docs.simplefoc.com:** brushless motor control, explained for builders.
+- **docs.px4.io** and **ardupilot.org:** drones, including simulators that need no drone.
+- **faa.gov/uas:** the current US drone rules.
+- **osha.gov**, under "Robotics": hazards and general guidance.
+
+### Tutorials and Code
+
+- **PythonRobotics** (Atsushi Sakai and contributors, on GitHub): short, readable implementations of localization, planning and path tracking.
+- **Control Tutorials for MATLAB and Simulink** (University of Michigan): worked control problems, useful even without MATLAB.
+
+### YouTube
+
+- **Brian Douglas:** control theory with great drawings.
+- **Steve Brunton:** state space, LQR and Kalman filters, in the *Control Bootcamp* series.
+- **Articulated Robotics:** building a ROS 2 mobile robot step by step.
+- **Cyrill Stachniss:** lectures on SLAM, filters and mobile robotics.
+- **Northwestern Robotics:** short videos that go with *Modern Robotics*.
+
+### Communities
+
+- **Robotics Stack Exchange:** specific questions, good answers, and home of the ROS questions too.
+- **Open Robotics Discourse:** ROS and Gazebo announcements and discussion.
+- **r/robotics**, **r/ROS** and **r/ControlTheory:** project feedback and a sense of what people really use.
+- **FIRST Robotics teams, university clubs and makerspaces:** the fastest way to learn is next to somebody who's already burned out a motor driver.
+
+## Appendix D: Answers to the Exercises
+
+Your wording will differ. For the open questions, these are sample answers.
+
+### Part 1
+
+- **§1.** For example, a cruise control senses speed, decides on throttle and moves the throttle: full feedback. A basic washing machine runs its cycle on a timer and has no idea whether your clothes are clean, so there's no feedback on the thing you care about.
+- **§2.** (a) $1.2 \times 0.2 + 1.2^2/2 = 0.24 + 0.72 = 0.96$ m. (b) Solve $0.2v + v^2/2 = 0.8$: $v \approx 1.08$ m/s. (c) For example: pinch at the joints (low force limit, hands out while powered); arm drops when power is lost (rest position, support); arm swings into a face (speed limit, stay outside its reach, eye protection); gripper crushes a finger (current limit); cable snags (strain relief).
+- **§3.** (a) Facing 180°, "ahead" is $-x$ and "right" is $+y$, so $(2 - 1,\ 2 + 0.3) = (1,\ 2.3)$. (b) You get 180°, exactly the wrong way; it should be 0°. Average the sines and the cosines separately, then use `atan2`.
+
+### Part 2
+
+- **§4.** (a) $0.7 \times 50 \times 0.05 = 1.75$ N·m at 120 rpm. (b) $0.05 \times 628 = 31.4$ W in, 22.0 W out; the rest is heat. (c) $9.8 \times (0.5 \times 0.4 + 0.6 \times 0.2) = 3.14$ N·m.
+- **§5.** (a) $F = 3.9 + 10 = 13.9$ N, so 0.52 N·m per wheel at 13.3 rad/s (127 rpm). (b) Yes. It needs about 1.55 A, which is 19% of stall, and at that load it could reach 21.5 rad/s. (c) There's speed to spare, so go up a little: more reduction means less current and heat for the same wheel torque. If you care more about top speed, stay put.
+- **§6.** (a) A stepper: exact positions, light load, no encoder needed. (b) A DC gearmotor with an encoder, or a brushless motor with one. (c) Brushless: power for its weight. (d) Pneumatic: simple, fast, and the air's already there.
+- **§7.** (a) $(11.4 - 10.2)/10 = 0.12\ \Omega$. (b) $11.4 - 2.4 = 9.0$ V. (c) $(11.4 - 7)/0.12 \approx 37$ A, which sounds like a lot until two big motors stall together.
+- **§8.** (a) $12 \times 4 \times 50 = 2{,}400$. (b) $\pi \times 80/2400 = 0.105$ mm. (c) One count per 20 ms: 5.2 mm/s.
+- **§9.** (a) 60°. (b) $0.3/\sqrt{400} = 0.015$°/s, as long as the bias itself holds still. (c) 0.08 rad, or 4.6°.
+
+### Part 3
+
+- **§10.** (a) The load is worth 1 V, so the error is $1/12 = 0.083$ rad (final angle 0.917). (b) It got worse: the arm peaks at 1.355, 48% beyond where it settles, compared with 34% before. (c) Zero. If you know the gravity load, cancel it with feedforward and keep the integral for what you don't know.
+- **§11.** (a) $K = 20/8 = 2.5$ rad/s per volt and $\tau_m = 0.25$ s. (b) $15/2.5 + 0.4 = 6.4$ V. (c) Badly. The fit lands on $K = 1.64$ with a friction of −1.79 V, which is nonsense, and it matches that one step just as closely. One steady level can't tell a small gain from a large friction.
+- **§12.** (a) $5/200 = 0.025$. (b) It gets much worse: from 1.32 s to 2.73 s, while the anti-windup version stays at 0.39 s. (c) It has no memory. Its output depends only on the error right now.
+- **§13.** (a) $K_p = 120/(0.8 \times 30) = 5.0$ % per °C and $T_i = \min(120, 120) = 120$ s. (b) $K_p = 0.6 \times 8 = 4.8$; $T_i = 0.25$ s gives $K_i = 19.2$; $T_d = 0.0625$ s gives $K_d = 0.3$. (c) At 0.03 s: about 5% overshoot, settled in 0.18 s, and a smaller dip under load (1.14 rad/s). At 0.15 s: no overshoot, 0.61 s to settle, and a dip of 1.80 rad/s. You trade speed and stiffness for calm and margin.
+- **§14.** (a) $\omega_n = 5$ rad/s, $\zeta = 0.6$, about $4/3 = 1.3$ s. (b) $K_pK < (\tau_m + \tau_f)/(\tau_m\tau_f) = 0.24/0.0108 = 22.2$, so $K_p < 10.0$. (c) The numerator $\tau_m + \tau_f$ also grew.
+- **§15.** (a) $\omega_c = 5$ rad/s. The delay costs $57.3 \times 5 \times 0.05 = 14.3°$, so the phase margin is $90 - 14.3 = 75.7°$. The phase reaches −180° at $\omega = (\pi/2)/0.05 = 31.4$ rad/s, where the gain is $5/31.4$, so the gain margin is 6.3 (16 dB). (b) $75.7° = 1.32$ rad, and $1.32/5 = 0.26$ s. (c) Yes: about 56°.
+- **§16.** (a) $v^2/a = 0.9$ m is more than 0.5 m, so it's a triangle: the peak is $\sqrt{0.5 \times 0.4} = 0.447$ m/s, and it takes 2.24 s. (b) $v^2/a = 1 < 1.571$ rad, so $1.571/2 + 2/4 = 1.29$ s. (c) The worst error grows to 19.3 cm. A position gain of 3 per second needs $0.6/3 = 20$ cm of error to ask for 0.6 m/s, so the prediction is very close.
+- **§17.** (a) The angle gain, from −125 to −162, and the angle-rate gain a little too (−27 to −30). (b) $K$ shrinks to about $[-2, -3.3, -36, -7.7]$. The fastest pole slows from −22.8 to about −5: gentler, slower, and less able to catch a big lean. (c) $A = -1/0.18 = -5.56$ and $B = 2.22/0.18 = 12.3$.
+
+### Part 4
+
+- **§18.** (a) $K = 0.5$, estimate 5.3 m, $\sigma = 0.3/\sqrt2 = 0.21$ m. (b) At 0.4: 3.4 cm rms, but only 77% within 2 sigma. At 0.02: 43.6 cm and 3%. The filter is certain and lost. (c) At 10: 3.6 cm and 97%, though the speed estimate gets noisy (0.34 m/s). Too large is the mistake to prefer: a jumpy filter still listens.
+- **§19.** (a) $6 \times \sin 2° = 0.21$ m. (b) $3^2 + 1^2 = 10$: accept, just about. (c) About ±0.18 m instead of ±0.06 m, and the heading suffers too. Two tags in nearly the same direction tell you nearly the same thing.
+- **§20.** (a) $v_L = 0.32$ and $v_R = 0.68$ m/s, which is 6.4 and 13.6 rad/s, on a circle of radius 0.5 m. (b) $0.36 \times 10/9.8 = 0.367$ m. (c) The right one: it covers more ground per turn and pushes the robot to the left.
+- **§21.** (a) $q_1 = 0.284$ rad (16.3°) and $q_2 = 90°$. The hand is exactly 0.5 m away, and 0.3–0.4–0.5 is a right triangle. (b) 0.7 m stretched, 0.1 m folded. (c) Torque is force times horizontal distance: $10 \times 0.45$, whatever the elbow does.
+- **§22.** (a) $\ell = 2.55$, so $p = 0.93$. (b) $\ell = 0.15$, so $p = 0.54$: back to "don't know." (c) Nearer 4.4 (it comes out at about 4.35). A vague recognition barely pulls.
+- **§23.** (a) Three diagonal moves and two straight: $2 + 3\sqrt2 = 6.24$. (b) It becomes greedy: here it expands 111 cells instead of 1,284 and happens to find a path of the same length, but the guarantee is gone. (c) No: half the doorway is 0.35 m, less than 0.38 m. The largest inflation is 0.35 m, and in practice a bit less because of the grid.
+- **§24.** (a) $\kappa = 2 \times 0.1/0.36 = 0.556$ per meter, a radius of 1.8 m, and $\omega = 0.28$ rad/s. (b) $\sqrt{0.25 \times 0.5} = 0.35$ m/s. (c) A longer lookahead and a lower sideways limit, since a tall load tips and sways.
+
+### Part 5
+
+- **§25.** (a) $0.12 + 0.225 = 0.345$ m, plus a margin. (b) The stopping distance (braking takes four times the room) and the path-tracking margin. (c) Open. If a row has no number, you can't test it.
+- **§26.** (a) About 0.175 A; `bot.amps` should agree. (b) $v = 0$ and $\omega \approx 3.7$ rad/s, spinning counterclockwise. (c) Open. Common picks: tipping, caster drag, a floor with thresholds, camera delay.
+- **§27.** (a) The PI row's overshoot goes from 0 to about 25%. Those 90 ms of lag eat the phase margin. (b) $0.45\omega + 0.26$, for example 5.66 V at 12 rad/s. (c) Otherwise the integral from before the dropout is still stored, and the wheel kicks when commands return.
+- **§28.** (a) It drifts and hits something after about 16 s, just as with pure odometry. (b) It arrives, missing by 3.7 cm, with a largest error of 3.5 cm. The early tags taught it the gyro's *bias* and its starting heading, and those stay useful for the whole trip. (c) Wheel-based heading has *systematic* errors (track width, slip), and the filter assumes random ones. Fed both, it would trust a wrong number.
+- **§29.** (a) On paper it fits, with only 2 cm to spare on each side. But cell centers are 10 cm apart, so there may be no free cell in the window: here the planner goes around. (b) The extra 14 cm is the budget for tracking and localization errors. Touching nothing *on the map* isn't enough. (c) Add a time-dependent surcharge to those cells, so that the zone is expensive and still possible.
+- **§30.** (a) It arrives in 19.7 s with similar errors. The stopping distance is $0.28 + 1.225 = 1.5$ m, though, so it needs to see much farther, and the simulator doesn't model tipping, camera delay or motion blur. (b) 300. (c) It still arrives, but cuts corners more: the closest approach drops to 5.9 cm.
+- **§31.** (a) At 0.1 and 0.2 it arrives either way. At 0.3 the version without recovery ends in a protective stop (largest error 0.86 m), and with recovery it arrives. (b) For example: several tag rejections in a row, or motor current well below normal while the wheels report full speed. (c) It works in this one case, and then a single misread tag throws the pose across the room. The gate isn't the problem; the false confidence is.
+- **§32.** (a) The loop sees "too slow," adds voltage, the count falls faster, and it adds more. The wheel is at full speed within a fraction of a second. (b) $77 \times 0.8/18 = 3.4$ hours. (c) Every broken wire should open the relay. If one doesn't, redesign that part.
+
+### Part 6
+
+- **§33.** (a) It keeps delivering until the battery's empty, because the job branch never fails while there are totes. (b) As the leftmost child of the root: a sequence of "is a person near?" and a "stop the wheels" action that returns *running*, so nothing to its right gets a turn. (c) A state machine: four states and few interruptions, so it's easier to draw and to check.
+- **§34.** (a) Gyro: topic. "Go to packing": action. "Clear the map": service. Battery voltage: topic. (b) Mismatched QoS (a reliable subscriber on a best-effort sensor), then a wrong topic name or namespace, or a different message type. (c) You should see the greeting text about once per second.
+- **§35.** (a) Yes, 15° still works (0.30 m of travel). The 45° start doesn't anymore. (b) With 40 ms, 5° and 15° survive with slightly more travel, and 45° falls. With 80 ms even 5° falls. Delay is a budget. (c) Gazebo for the lidar robot with ROS 2; MuJoCo for the gripper, because it's strong on contact.
+- **§36.** (a) How many tries, and how many failures? Was it this kitchen or a new one? Was the video sped up or cut? Did anyone help or teleoperate? (b) Far too few tries. The statistics are compatible with a true success rate of around 75%, and even 20 perfect tries would only support "fails less than 15% of the time." (c) Something simpler: a switch, a weight sensor or a light beam.
+- **§37.** (a) $1.2 \times 9.8/4 = 2.9$ N. (b) $9.8 \times \tan 20° = 3.6$ m/s². (c) The stool is, as long as its center of mass is above the triangle of its feet. On one foot you're statically stable only in theory; your ankle is running a feedback loop the whole time.
+- **§38.** (a) Draw random joint angles, compute the hand with FK, run `ik`, run FK again, and assert that the two points agree to within, say, $10^{-9}$ m. Drawing *angles* guarantees that the points are reachable. (b) Open. "Stop and report" is right surprisingly often. (c) You can't tell. One failure's difference in 50 tries is well within luck.
+- **§39.** (a) Estimation or calibration, not control: check wheel radius, counts per turn and gear ratio against a tape measure. (b) Joint loop: a limit cycle or noise from high gain, backlash or stiction. Your hand adds damping. Halve the gain, then look at the D filter. (c) Delay: video is taking the CPU or the network. Log the loop period and the command age before touching a gain.
+- **§40.** There's no answer to give here, except this one: start small, and put a number in every row.
