@@ -1167,3 +1167,562 @@ The open-loop poles include a positive one: that's the falling. LQR moves every 
 Drones, balancing robots, rocket landings, and the trajectory-following layers of arms use LQR or its big sibling, **model predictive control (MPC)**. MPC re-solves a short-horizon optimization at every tick and can respect hard limits ("never exceed 20 N, never enter the rack"). It needs more computing power, and it's now common on legged robots and cars.
 
 > **Try It Yourself (12 mins):** (a) Which of the four gains in $K$ would you expect to grow if you halved the acceptable angle error in Bryson's rule? Try it. (b) Make effort expensive: change 10 N to 1 N. What happens to the closed-loop poles? (c) Section 11's motor is a one-state system. Write its $A$ and $B$ as numbers.
+
+## Part 4: Where Am I, and How Do I Get There?
+
+### 18. The Kalman Filter, from Scratch
+
+You wake at night in a dark hotel room and walk to the bathroom. You count steps (a prediction that gets less certain with every step), then your hand touches the door frame (a measurement), and suddenly you know where you are again. You trusted your steps a bit, the door frame a lot, and combined them. That's a Kalman filter.
+
+#### Two Steps, Forever
+
+The filter keeps two things: an **estimate** $\mathbf{x}$ and its **covariance** $P$, an honest statement of how wrong the estimate might be.
+
+```mermaid
+flowchart LR
+    P["Predict: move the estimate with the model, and grow the uncertainty"] --> U["Update: compare with a sensor, and shrink the uncertainty"]
+    U --> P
+```
+
+In one dimension it's just a weighted average. If your prediction has variance $P$ and the sensor has variance $R$, then
+
+$$
+K = \frac{P}{P + R}, \qquad
+x \leftarrow x + K(z - x), \qquad
+P \leftarrow (1 - K)P.
+$$
+
+$K$ is the **Kalman gain**. Unsure of yourself ($P$ large)? $K$ is near 1 and you believe the sensor. Noisy sensor ($R$ large)? $K$ is near 0 and you mostly ignore it. For example, you think you're at 10.0 m with a standard deviation of 0.4 m, and a sensor with standard deviation 0.2 m says 10.5 m. Then $K = 0.16/(0.16 + 0.04) = 0.8$, the new estimate is $10.4$ m and the new standard deviation is $\sqrt{0.2 \times 0.16} = 0.18$ m, better than either source alone.
+
+#### The Matrix Version
+
+With several states it's the same idea in matrices. $F$ is the model that moves the state forward, $Q$ is the uncertainty added per step, $H$ says what the sensor would read for a given state, and $R$ is the sensor noise:
+
+$$
+\begin{aligned}
+\text{predict:}\quad & \mathbf{x} \leftarrow F\mathbf{x}, & P &\leftarrow FPF^\top + Q \\
+\text{update:}\quad & \mathbf{y} = \mathbf{z} - H\mathbf{x}, & S &= HPH^\top + R \\
+& K = PH^\top S^{-1}, & \mathbf{x} &\leftarrow \mathbf{x} + K\mathbf{y}, \quad P \leftarrow (I - KH)P
+\end{aligned}
+$$
+
+$\mathbf{y}$ is the **innovation**, the surprise. $S$ is how much surprise you should expect. Remember those two; they'll save the robot in Section 31.
+
+The matrices buy you something remarkable: the filter can estimate things you never measured. Here a cart speeds up and slows down, and a rangefinder measures only its *position*, with 5 cm of noise. The state is position and speed:
+
+```python
+import numpy as np
+rng = np.random.default_rng(3)
+dt, n, sensor_sigma, accel_sigma = 0.05, 400, 0.05, 1.0
+
+t = np.arange(n) * dt
+true_v = 0.6 * np.sin(0.6 * t)
+true_x = np.cumsum(true_v) * dt
+z = true_x + rng.normal(0, sensor_sigma, n)
+
+F = np.array([[1, dt], [0, 1]])
+G = np.array([dt**2 / 2, dt])                       # how a random acceleration enters
+Q = np.outer(G, G) * accel_sigma**2
+H = np.array([[1.0, 0.0]])
+R = np.array([[sensor_sigma**2]])
+
+x, P = np.zeros(2), np.diag([1.0, 1.0])
+est, sig = [], []
+for k in range(n):
+    x, P = F @ x, F @ P @ F.T + Q                   # predict
+    S = H @ P @ H.T + R                             # update
+    K = P @ H.T @ np.linalg.inv(S)
+    x = x + K @ (z[k] - H @ x)
+    P = (np.eye(2) - K @ H) @ P
+    est.append(x)
+    sig.append(np.sqrt(np.diag(P)))
+est, sig = np.array(est), np.array(sig)
+
+rms = lambda e: np.sqrt(np.mean(e[40:]**2))
+avg = np.convolve(z, np.ones(10) / 10)[:n]          # a 10-sample moving average, for comparison
+print(f"position rms: raw {rms(z-true_x)*100:.1f} cm, moving average {rms(avg-true_x)*100:.1f} cm, "
+      f"Kalman {rms(est[:,0]-true_x)*100:.1f} cm")
+print(f"speed rms:    differencing {rms(np.gradient(z, dt)-true_v):.2f} m/s, Kalman {rms(est[:,1]-true_v):.2f} m/s")
+inside = np.mean(np.abs(est[40:, 0] - true_x[40:]) < 2 * sig[40:, 0])
+print(f"true position within 2 sigma: {inside:.0%} of the time")
+```
+
+```text
+position rms: raw 5.0 cm, moving average 10.2 cm, Kalman 2.5 cm
+speed rms:    differencing 0.70 m/s, Kalman 0.09 m/s
+true position within 2 sigma: 97% of the time
+```
+
+![Upper panel: position over twenty seconds, with scattered gray measurement dots around a solid line for the Kalman estimate that hugs the dashed true path. Lower panel: speed, where simple differencing gives a wildly jagged gray trace and the Kalman estimate follows the dashed true speed smoothly.](figures/kalman.svg)
+
+*Figure 9. The filter never measured speed. It worked it out from the positions and the model.*
+
+The moving average is *worse* than the raw data, because it lags behind a moving target. The Kalman filter predicts first, so it doesn't.
+
+#### Tuning Q and R
+
+$R$ is easy: measure it, by logging a stationary sensor. $Q$ is where judgment lives. It means "how wrong can my model be per step?" If it's too small the filter becomes stubborn, ignores its sensors and drifts away with great confidence. If it's too large it chases noise. The cart's real acceleration never exceeds 0.36 m/s², yet the code uses 1.0. That's deliberate: the filter assumes a fresh random push at every step, while the real cart leans the same way for seconds at a time, and those errors add up instead of canceling. Most filters need a $Q$ somewhat larger than the physics suggests.
+
+**The test that matters** is the last printed line. If the filter says "±2 cm," the truth should be inside its 2-sigma band about 95% of the time. Much less and the filter is **overconfident**, which is by far the more dangerous failure. With real sensors you usually don't have the truth, but you can check the innovations: they should look random, average to zero, and have about the size that $S$ predicts.
+
+> **Try It Yourself (12 mins):** (a) By hand: a prediction of 5.0 m with $\sigma = 0.3$, and a sensor reading of 5.6 m with $\sigma = 0.3$. What are $K$, the new estimate and the new $\sigma$? (b) In the code, set `accel_sigma` to 0.4, then to 0.02. What happens to the position error and to the "within 2 sigma" line? (c) Then try 10. Which mistake would you rather make?
+
+### 19. The Extended Kalman Filter, in Outline
+
+The Kalman filter assumes straight-line math. Robots turn, and turning brings in sines and cosines. The **extended Kalman filter (EKF)** has a cheerful answer: keep the true nonlinear functions for the estimate, and use their *slopes* at the current estimate for the uncertainty.
+
+- Predict the state with the real motion function, $\mathbf{x} \leftarrow f(\mathbf{x}, \mathbf{u})$, and the covariance with the Jacobian $F = \partial f/\partial\mathbf{x}$.
+- Predict the sensor with the real measurement function $h(\mathbf{x})$, and use its Jacobian $H = \partial h/\partial\mathbf{x}$ for the gain.
+
+A **Jacobian** is a table of slopes: how much does each output change if I nudge each input? For a robot at $(x, y, \theta)$ driving a short distance $d$ while turning $\Delta\theta$, moving "forward" means $(d\cos\theta, d\sin\theta)$. Nudge the heading and the landing point moves sideways by $d$ times the nudge, and that's the only interesting entry in $F$:
+
+$$
+F = \begin{pmatrix} 1 & 0 & -d\sin\theta \\ 0 & 1 & d\cos\theta \\ 0 & 0 & 1 \end{pmatrix}.
+$$
+
+It says something important in matrix language: **heading errors turn into position errors as you drive.** One degree of heading error costs 1.7 cm per meter, forever, until something corrects it.
+
+#### Seeing a Tag
+
+A camera sees a tag at a known place $(t_x, t_y)$ and reports a range and bearing. The prediction is
+
+$$
+h(\mathbf{x}) = \begin{pmatrix} \sqrt{(t_x - x)^2 + (t_y - y)^2} \\ \operatorname{atan2}(t_y - y,\ t_x - x) - \theta \end{pmatrix}.
+$$
+
+One sighting gives two numbers, and we have three unknowns, so a single tag can't fix everything at once. It doesn't have to. The filter takes whatever information there is and shrinks the uncertainty in *those* directions. Watch what one sighting does, with the `EKF` class from the project code:
+
+```python
+import math
+import numpy as np
+from estimate import EKF
+
+ekf = EKF((4.0, 3.0, 0.0), sigma=(0.30, 0.30, 0.10, 0.01))      # fairly lost
+tag = np.array([7.0, 3.5])
+true = np.array([4.25, 2.85, 0.06])                              # where it really is
+dx, dy = tag - true[:2]
+show = lambda s: print(f"{s:14} x {ekf.x[0]:.2f}±{ekf.P[0,0]**.5:.2f}  y {ekf.x[1]:.2f}±{ekf.P[1,1]**.5:.2f}  "
+                       f"heading {ekf.x[2]:+.3f}±{ekf.P[2,2]**.5:.3f}")
+show("before")
+ekf.update_tag(tag, math.hypot(dx, dy), math.atan2(dy, dx) - true[2])
+show("after tag 1")
+tag2 = np.array([5.0, 6.0])
+dx, dy = tag2 - true[:2]
+ekf.update_tag(tag2, math.hypot(dx, dy), math.atan2(dy, dx) - true[2])
+show("after tag 2")
+print("truth          x 4.25       y 2.85       heading +0.060")
+```
+
+```text
+before         x 4.00±0.30  y 3.00±0.30  heading +0.000±0.100
+after tag 1    x 4.21±0.07  y 3.02±0.21  heading -0.003±0.071
+after tag 2    x 4.22±0.06  y 2.86±0.06  heading +0.050±0.023
+truth          x 4.25       y 2.85       heading +0.060
+```
+
+The first tag is ahead of the robot, so it nails $x$ (the distance along the line of sight). It can't tell "I'm a bit to the right" from "I'm turned a bit left," so $y$ and heading improve only a little. A second tag in another direction settles that. **Tags in different directions are worth far more than several in a row.**
+
+#### Practical Rules
+
+- **Wrap the bearing innovation** (Section 3), or one sighting near ±180° will destroy the estimate.
+- **Check your Jacobians numerically.** Nudge each state by a millionth, difference the outputs, compare. The project's tests do this for the motion step. Most broken EKFs have a sign error in a Jacobian.
+- **Gate the outliers.** Before using a measurement, compute how surprising it is, $\mathbf{y}^\top S^{-1}\mathbf{y}$ (the squared **Mahalanobis distance**). For two numbers, a value over 13.8 should happen only once in a thousand times, so it's probably a misread tag. Throw it away. Then read Section 31 to learn how this sensible rule can kill you.
+- **Estimate your biases.** Trundle's EKF has a fourth state, the gyro bias, and learns it while driving.
+
+The EKF's cousins are the **unscented** Kalman filter (UKF), which pushes a handful of sample points through the real functions instead of using slopes, and the **particle filter**, which carries hundreds of guesses and lets the bad ones die. Particle filters can answer "I have no idea where I am," which an EKF can't, because it holds only one guess.
+
+> **Try It Yourself (10 mins):** (a) How far sideways does a 2° heading error put you after 6 m? (b) A tag sighting has innovation (0.30 m, 0.02 rad) and $S$ is diagonal with standard deviations 0.10 m and 0.02 rad. Compute the squared Mahalanobis distance. Accept or reject at 13.8? (c) In the code, move the second tag to `[8.0, 3.6]`, nearly behind the first. How well is $y$ known now?
+
+### 20. Driving on Two Wheels: Kinematics, Odometry and Drift
+
+**Kinematics** is the geometry of motion without the forces. For a differential-drive robot it's delightfully short.
+
+#### From Wheels to Robot, and Back
+
+With wheel surface speeds $v_L$ and $v_R$ and a distance $b$ between the wheels (the **track**):
+
+$$
+v = \frac{v_R + v_L}{2}, \qquad \omega = \frac{v_R - v_L}{b},
+\qquad\text{and back:}\qquad
+v_L = v - \frac{\omega b}{2}, \quad v_R = v + \frac{\omega b}{2}.
+$$
+
+Equal speeds: straight ahead. Opposite speeds: spin on the spot. In between, the robot drives a circle of radius $v/\omega$. What it can't do is slide sideways. That restriction has a fancy name, **nonholonomic**, and it's why parallel parking is a puzzle.
+
+#### Odometry: Adding Up Small Steps
+
+Read the encoders, work out how far each wheel rolled ($\Delta_L$, $\Delta_R$), then step the pose forward:
+
+$$
+d = \frac{\Delta_R + \Delta_L}{2}, \quad \Delta\theta = \frac{\Delta_R - \Delta_L}{b}, \quad
+\begin{aligned} x &\mathrel{+}= d\cos(\theta + \tfrac{\Delta\theta}{2}) \\ y &\mathrel{+}= d\sin(\theta + \tfrac{\Delta\theta}{2}) \\ \theta &\mathrel{+}= \Delta\theta. \end{aligned}
+$$
+
+Using the heading halfway through the step (the $\Delta\theta/2$) costs nothing and is noticeably better than using the old one.
+
+This is **dead reckoning**, sailors' navigation by speed, heading and clock. It's smooth, fast, cheap, and its error grows without limit. There are two kinds of error:
+
+- **Systematic:** one wheel slightly bigger, a track width measured slightly wrong. Same every run, so you can *calibrate it out*.
+- **Random:** bumps, slips, dust. Different every run, so you can only bound it with other sensors.
+
+The way to separate them is an old and good test, known as **UMBmark** (from Johann Borenstein and Liqiang Feng at the University of Michigan): drive a square clockwise, then counterclockwise, several times each. Systematic errors make two tight clusters of end points. Random errors spread the clusters. Here's the clean version, with a 0.6% difference between the wheels and a track that's 1% wider than the code believes:
+
+```python
+import math
+import numpy as np
+
+def square(direction, r_left, r_right, track, side=4.0, r=0.05, b=0.36):
+    """The robot THINKS it drives a perfect square. Return where it really ends up."""
+    x = y = th = 0.0
+    legs = [(side / r, side / r)] + [(-direction * (math.pi/2) * b/2 / r, direction * (math.pi/2) * b/2 / r)]
+    for left, right in legs * 4:                       # wheel turns, in radians
+        for _ in range(200):
+            dl, dr = left / 200 * r_left, right / 200 * r_right
+            d, dth = (dl + dr) / 2, (dr - dl) / track
+            x, y, th = x + d * math.cos(th + dth/2), y + d * math.sin(th + dth/2), th + dth
+    return x, y, math.degrees(math.remainder(th, 2 * math.pi))
+
+for name, args in (("perfect robot", (0.05, 0.05, 0.36)),
+                   ("wheels differ 0.6%", (0.05015, 0.04985, 0.36)),
+                   ("track 1% wider", (0.05, 0.05, 0.3636)),
+                   ("both", (0.05015, 0.04985, 0.3636))):
+    ccw, cw = square(+1, *args), square(-1, *args)
+    print(f"{name:20} CCW ends ({ccw[0]:+.2f}, {ccw[1]:+.2f}) m, {ccw[2]:+5.1f} deg   "
+          f"CW ends ({cw[0]:+.2f}, {cw[1]:+.2f}) m, {cw[2]:+5.1f} deg")
+```
+
+```text
+perfect robot        CCW ends (+0.00, -0.00) m,  +0.0 deg   CW ends (+0.00, +0.00) m,  -0.0 deg
+wheels differ 0.6%   CCW ends (-0.47, +0.62) m, -15.3 deg   CW ends (+0.58, +0.44) m, -15.3 deg
+track 1% wider       CCW ends (-0.12, +0.13) m,  -3.6 deg   CW ends (-0.12, -0.13) m,  +3.6 deg
+both                 CCW ends (-0.56, +0.77) m, -18.7 deg   CW ends (+0.43, +0.35) m, -11.6 deg
+```
+
+![Two square paths starting at the same corner. The dashed square is where the robot thinks it went, returning exactly to the start. The solid path is where it really went, each side bending slightly, ending well away from the start with the gap marked by an arrow.](figures/odometry.svg)
+
+*Figure 10. A 4 m square (16 m of driving) by dead reckoning, with the "both" errors above. The gap comes from wheels that differ by 0.6%.*
+
+A 0.6% wheel difference, about 0.3 mm of radius, is enough to miss by more than half a meter after 16 m. Notice how the two directions behave differently: for one of them the errors partly cancel. If you had tested only that direction, you'd have declared victory.
+
+#### Calibrating in Ten Minutes
+
+1. **Distance:** drive a measured 5 m straight, compare with what the odometry says, and scale the wheel radius.
+2. **Wheel difference:** drive straight for 5 m and measure the sideways drift. Adjust the ratio of the two radii until it goes away.
+3. **Track:** spin ten full turns on the spot and compare. The effective track isn't what your ruler says, because the tire touches the floor over a width.
+
+Then let a gyro handle heading, since it doesn't care about wheel size.
+
+> **Try It Yourself (10 mins):** (a) Trundle ($b = 0.36$ m) wants $v = 0.5$ m/s and $\omega = 1.0$ rad/s. What are the two wheel speeds in m/s and rad/s, and what circle does it drive? (b) Your robot commands ten turns and really makes 9.8. The code uses $b = 0.36$ m. What track should it use? (c) A straight 5 m drive drifts 10 cm to the left. Which wheel is bigger?
+
+### 21. Arms: Reach, Jacobians and Singularities
+
+Arms have joints instead of wheels, and a different set of headaches. *The "Pro Enough" Guide to 3D Math & Transformations* covers building poses out of matrices, and solving for joint angles in its Section 29. We'll recap that for two joints, then go where robots need to go: speed, force, and the places where arms misbehave.
+
+#### Forward and Inverse Kinematics
+
+For a flat arm with link lengths $L_1, L_2$ and joint angles $q_1, q_2$ (the second measured from the first link), the hand is at
+
+$$
+x = L_1\cos q_1 + L_2\cos(q_1 + q_2), \qquad y = L_1\sin q_1 + L_2\sin(q_1 + q_2).
+$$
+
+That's **forward kinematics** (FK): always one answer. **Inverse kinematics** (IK) goes the other way: with $D^2 = x^2 + y^2$,
+
+$$
+\cos q_2 = \frac{D^2 - L_1^2 - L_2^2}{2L_1L_2}, \qquad
+q_1 = \operatorname{atan2}(y, x) - \operatorname{atan2}(L_2\sin q_2,\ L_1 + L_2\cos q_2).
+$$
+
+The two signs of $q_2$ give elbow-up and elbow-down. No solution means "out of reach."
+
+#### The Jacobian: From Joint Speeds to Hand Speeds
+
+How fast does the hand move when the joints turn? Differentiate the FK and you get a matrix that depends on the pose:
+
+$$
+\begin{pmatrix} \dot x \\ \dot y \end{pmatrix} = J(q)\begin{pmatrix} \dot q_1 \\ \dot q_2 \end{pmatrix},
+\qquad
+J = \begin{pmatrix} -L_1s_1 - L_2s_{12} & -L_2s_{12} \\ L_1c_1 + L_2c_{12} & L_2c_{12} \end{pmatrix},
+$$
+
+where $s_{12} = \sin(q_1 + q_2)$ and so on. It does two jobs. Turned upside down, $\dot q = J^{-1}\dot x$ tells you how to turn the joints so the hand moves in a straight line. Transposed, $\tau = J^\top F$ tells you the joint torques needed to push on the world with a force $F$.
+
+#### Singularities: Where Arms Lock Up
+
+The determinant of this Jacobian is $L_1L_2\sin q_2$. When the arm is straight ($q_2 = 0$) it's zero and $J$ can't be inverted. Straighten your own arm toward a wall and try to move your hand *farther*: you can't, at any joint speed. That's a **singularity**. The trouble starts well before the exact pose, because the joint speeds required grow without limit as you approach it:
+
+```python
+import numpy as np
+L1, L2 = 0.4, 0.3
+
+def fk(q):
+    return np.array([L1*np.cos(q[0]) + L2*np.cos(q[0]+q[1]), L1*np.sin(q[0]) + L2*np.sin(q[0]+q[1])])
+
+def ik(x, y, elbow=1):
+    c = (x*x + y*y - L1**2 - L2**2) / (2*L1*L2)
+    if abs(c) > 1:
+        return None                                    # out of reach
+    q2 = elbow * np.arccos(c)
+    return np.array([np.arctan2(y, x) - np.arctan2(L2*np.sin(q2), L1 + L2*np.cos(q2)), q2])
+
+def jacobian(q):
+    s1, c1, s12, c12 = np.sin(q[0]), np.cos(q[0]), np.sin(q.sum()), np.cos(q.sum())
+    return np.array([[-L1*s1 - L2*s12, -L2*s12], [L1*c1 + L2*c12, L2*c12]])
+
+for x in (0.45, 0.60, 0.68, 0.695, 0.6999):
+    q = ik(x, 0.0)
+    J = jacobian(q)
+    plain = np.linalg.solve(J, [0.1, 0.0])                       # hand outward at 0.1 m/s
+    damped = J.T @ np.linalg.solve(J @ J.T + 0.05**2 * np.eye(2), [0.1, 0.0])
+    print(f"reach {x:.4f} m: elbow {np.degrees(q[1]):5.1f} deg, joint speeds {np.abs(plain).max():6.2f} rad/s, "
+          f"damped {np.abs(damped).max():.2f} rad/s")
+q = ik(0.45, 0.0)
+print("IK check:", np.round(fk(q), 6), " torques for 10 N downward:", np.round(jacobian(q).T @ [0, -10], 2), "N m")
+```
+
+```text
+reach 0.4500 m: elbow 101.4 deg, joint speeds   0.38 rad/s, damped 0.37 rad/s
+reach 0.6000 m: elbow  62.7 deg, joint speeds   0.56 rad/s, damped 0.52 rad/s
+reach 0.6800 m: elbow  27.7 deg, joint speeds   1.22 rad/s, damped 0.85 rad/s
+reach 0.6950 m: elbow  13.8 deg, joint speeds   2.42 rad/s, damped 0.89 rad/s
+reach 0.6999 m: elbow   2.0 deg, joint speeds  17.08 rad/s, damped 0.20 rad/s
+IK check: [ 0.45 -0.  ]  torques for 10 N downward: [-4.5  -1.47] N m
+```
+
+![Left: a two-link arm in three poses reaching along a horizontal line, from well bent to almost straight, each with an ellipse at the hand showing how fast it can move in each direction. The ellipse is round when bent and collapses to a thin vertical sliver when straight. Right: the joint speed needed to move the hand outward at 0.1 meters per second shoots up as the reach nears 0.7 meters; the damped version, dashed, levels off and returns to zero.](figures/arm.svg)
+
+*Figure 11. The arm losing a direction. Near full reach the hand can barely move outward, however fast the joints turn.*
+
+The **damped least-squares** version, $J^\top(JJ^\top + \lambda^2I)^{-1}$, gives up some accuracy near a singularity and keeps the joint speeds sane. It's the standard trick, and you'll find it in most IK libraries.
+
+The rest of the advice is geometric. Place the arm so the work happens in the middle of its reach, elbow bent. Watch the wrist too: six-joint arms also have a singularity when two wrist axes line up, and it shows up in the middle of the workspace, where nobody expects it.
+
+> **Try It Yourself (12 mins):** (a) For this arm, find $q_1$ and $q_2$ (elbow = +1) for the hand at (0.3, 0.4), and check them with FK. (b) What are the largest and smallest reach? (c) The last line prints the torques needed to push down with 10 N at a reach of 0.45 m. Why is the shoulder torque exactly 4.5 N·m in size?
+
+### 22. Maps and SLAM
+
+To plan a route you need a map. To make a map you need to know where you were when you saw things. To know where you are, you need a map. Welcome to **SLAM: simultaneous localization and mapping**, the field's favorite chicken-and-egg problem.
+
+#### Occupancy Grids
+
+The simplest useful map is graph paper. Each cell holds how likely it is to be occupied. When a range reading comes in, every cell the beam passed through becomes a bit more likely to be *free*, and the cell where it ended becomes more likely to be *occupied*. Doing this in **log-odds**, $\ell = \ln\frac{p}{1-p}$, turns the probability update into plain addition:
+
+```python
+import math
+import numpy as np
+from robot import World
+
+world, cell = World(), 0.1
+logodds = np.zeros((120, 80))
+rng = np.random.default_rng(0)
+HIT, MISS = 2.5, -0.4                                    # evidence per beam (a hit says more)
+
+def scan(x, y, heading, beams=180, max_range=6.0):
+    for k in range(beams):
+        a = heading + 2 * math.pi * k / beams
+        r = world.ray(x, y, a, max_range)
+        hit = r < max_range
+        r += rng.normal(0, 0.02)
+        for d in np.arange(0, r - cell / 2, cell / 2):   # cells the beam crossed
+            i, j = int((x + d*math.cos(a)) / cell), int((y + d*math.sin(a)) / cell)
+            if 0 <= i < 120 and 0 <= j < 80:
+                logodds[i, j] += MISS / 2              # half steps, so about MISS per cell
+        i, j = int((x + r*math.cos(a)) / cell), int((y + r*math.sin(a)) / cell)
+        if hit and 0 <= i < 120 and 0 <= j < 80:
+            logodds[i, j] += HIT
+
+for x, y in ((1, 0.8), (1, 3.2), (3, 3.2), (5, 3.2), (7, 3.4), (7, 5.7), (10, 5.8), (10, 2), (7, 0.8), (4, 0.8), (4, 5.6)):
+    scan(x, y, 0.0)
+
+logodds = np.clip(logodds, -8, 8)
+p = 1 - 1 / (1 + np.exp(logodds))
+truth = np.array([[world.distance((i+.5)*cell, (j+.5)*cell) for j in range(80)] for i in range(120)])
+seen = np.abs(logodds) > 1
+open_floor = seen & (truth > 0.1)
+print(f"open floor observed: {seen[truth > 0.1].mean():.0%}, deep inside racks: {seen[truth < -0.15].mean():.0%}")
+print(f"open-floor cells correctly marked free: {np.mean(p[open_floor] < 0.5):.1%}")
+```
+
+```text
+open floor observed: 79%, deep inside racks: 0%
+open-floor cells correctly marked free: 100.0%
+```
+
+![Occupancy grid of the warehouse seen from above. Open floor is light, the outlines of four racks and the outer walls are dark, and the insides of the racks stay mid-gray because no beam ever entered them. Small crosses mark the eleven places where the robot scanned.](figures/occupancy.svg)
+
+*Figure 12. A map built from eleven simulated lidar scans at known poses. Mid-gray means "never seen," which isn't the same as "empty."*
+
+That last distinction matters. A careless planner treats unknown as free and drives into the inside of a wall.
+
+We cheated, of course: the poses were known exactly. In real life they come from odometry, which drifts, and the map smears.
+
+#### Closing the Loop
+
+Modern SLAM is mostly **graph optimization**. Every pose is a node. Every measurement ("odometry says I moved 1.1 m," "this scan matches that one, so I'm back at the start") is a spring between two nodes. Then you let the springs settle, which is a least-squares problem. Here's the entire idea in one dimension: a robot walks around a 4 m corridor loop in four steps, its odometry reads 10% long, and then it *recognizes its starting place*:
+
+```python
+import numpy as np
+odometry = [1.1, 1.1, 1.1, 1.1]                   # each step was really 1.0 m
+rows, rhs, weight = [], [], []
+def spring(a, b, measured, sigma):                # "pose b minus pose a should equal measured"
+    row = np.zeros(5); row[b] += 1; row[a] -= 1
+    rows.append(row); rhs.append(measured); weight.append(1 / sigma)
+for i, d in enumerate(odometry):
+    spring(i, i + 1, d, sigma=0.10)
+spring(0, 4, 4.0, sigma=0.01)                     # loop closure: once around is 4.0 m
+rows.append(np.eye(5)[0]); rhs.append(0.0); weight.append(1e3)     # pin the first pose at 0
+W = np.array(weight)
+x = np.linalg.lstsq(np.array(rows) * W[:, None], np.array(rhs) * W, rcond=None)[0]
+print("dead reckoning:", np.round(np.cumsum([0] + odometry), 2))
+print("after closure: ", np.round(x, 3))
+```
+
+```text
+dead reckoning: [0.  1.1 2.2 3.3 4.4]
+after closure:  [-0.     1.     2.     3.001  4.001]
+```
+
+One recognition at the end repaired *every* pose along the way, by sharing out the blame. That's the magic of **loop closure**. It's also the danger: a *false* recognition (two aisles that look identical) bends the whole map into nonsense, so good systems check closures carefully.
+
+#### What People Actually Use
+
+For a 2D indoor robot with a lidar, **slam_toolbox** is the usual choice with ROS 2: drive around once, save the map, and from then on *localize* against it (a particle filter called **AMCL** is the classic). Camera-based systems (**visual SLAM**, visual-inertial odometry) run in phones, headsets and drones. If you control the building, a few printed tags beat all of it for reliability per hour of effort.
+
+> **Try It Yourself (8 mins):** (a) A cell starts at $p = 0.5$ and gets three hits, worth +0.85 each in some other map. What's its probability? (b) Then a person walks away and it gets six misses of −0.4. Now what? (c) In the pose-graph code, set the loop closure's sigma to 0.5 (a vague recognition). Predict whether the last pose ends up nearer 4.0 or 4.4, then check.
+
+### 23. Planning a Route: A* and RRT
+
+You have a map and a goal. Now find a way through. Planning comes in two flavors: search a grid, or throw darts.
+
+#### First, Fatten the Obstacles
+
+A robot isn't a point, but a planner is much simpler if you pretend that it is. So grow every obstacle by the robot's radius plus a safety margin, then plan for a point. This is called working in **configuration space**, and the grown map is often called a **costmap**. Trundle has a radius of 0.24 m, and we inflate by 0.38 m, which leaves 14 cm for errors in tracking and localization. Remember where that number comes from: **your planning margin has to be bigger than the error of everything below it.**
+
+#### A*: Dijkstra with a Sense of Direction
+
+**Dijkstra's algorithm** spreads out from the start like water, always expanding the cheapest cell so far, until it touches the goal. It's guaranteed to find the best path, and it wastes effort looking in every direction. **A\*** adds a guess of the remaining distance, the **heuristic**, and expands the cell with the lowest total:
+
+$$
+f(n) = \underbrace{g(n)}_{\text{cost so far}} + \underbrace{h(n)}_{\text{optimistic guess to go}}.
+$$
+
+As long as $h$ never overestimates, the answer is still optimal. The straight-line distance is always safe.
+
+#### RRT: Throwing Darts
+
+A grid is fine in 2D. A six-joint arm would need a six-dimensional grid, and with 100 cells per joint that's $10^{12}$ cells. No thanks. **RRT**, the rapidly exploring random tree, skips the grid: pick a random point, find the nearest node in the tree, grow a short step toward the point, keep it if it doesn't hit anything, repeat. It finds *a* path quickly, though not a pretty one. **RRT\*** keeps rewiring the tree to improve it.
+
+```python
+import math
+from plan import astar, make_grid, plan_path, rrt, shortcut
+from robot import World
+
+world, start, goal = World(), (1.0, 0.8), (9.6, 7.0)
+length = lambda pts: sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+_, blocked = make_grid(world, inflate=0.38)
+s, g = (10, 8), (96, 70)
+
+for name, heuristic in (("Dijkstra", False), ("A*", True)):
+    cells, expanded = astar(blocked, s, g, heuristic=heuristic)
+    print(f"{name:9} length {length(cells)*0.1:5.2f} m, expanded {expanded} cells")
+path, _ = plan_path(world, start, goal)
+print(f"A* with a preference for aisle centers, then smoothed: {length(path):.2f} m in {len(path)-1} straight pieces")
+for seed in range(3):
+    tree_path, nodes, _ = rrt(world, start, goal, 0.38, seed=seed)
+    print(f"RRT seed {seed}: {length(tree_path):5.2f} m, {len(nodes):4d} nodes, "
+          f"after shortcuts {length(shortcut(world, tree_path, 0.38)):.2f} m")
+```
+
+```text
+Dijkstra  length 12.57 m, expanded 4451 cells
+A*        length 12.57 m, expanded 1284 cells
+A* with a preference for aisle centers, then smoothed: 12.39 m in 5 straight pieces
+RRT seed 0: 15.35 m,   96 nodes, after shortcuts 13.76 m
+RRT seed 1: 14.41 m,  138 nodes, after shortcuts 12.03 m
+RRT seed 2: 15.46 m,  152 nodes, after shortcuts 12.67 m
+```
+
+![Two maps of the warehouse side by side, with racks hatched. Left: the A-star path as a thick line running through the middle aisle and up to the goal, with the expanded cells shaded lightly. Right: a sprawling tree of thin branches filling much of the open floor, with one jagged path to the goal drawn thick.](figures/planning.svg)
+
+*Figure 13. A\* on a grid (left) and one RRT (right) on the same problem.*
+
+Both of the grid searches return the same length, as promised, and A* looked at fewer cells. The random trees give a different answer for every seed, and **shortcut smoothing** (try to skip intermediate points whenever a straight line is clear) helps all of them. One smoothed tree even beats our A* route, which deliberately pays a little extra distance to stay in the middle of the aisles.
+
+#### Global and Local
+
+A route planned once on a saved map doesn't know about the pallet somebody left there this morning. So real systems plan in two layers: a **global planner** for the route, every second or so, and a **local planner** or controller that reacts to live sensors many times a second. For car-like robots, or trailers, planners such as **Hybrid A\*** only generate paths the vehicle can actually steer.
+
+> **Try It Yourself (10 mins):** (a) On an empty grid with 8-way moves, what's the cheapest cost from (0,0) to (5,3), with 1 per straight move and $\sqrt2$ per diagonal? (b) What happens to A* if you multiply the heuristic by 3? Think first, then try it in a copy of `plan.py`. (c) A doorway is 0.70 m wide and Trundle's radius is 0.24 m. With 0.38 m of inflation, will the planner go through it? What's the largest inflation that still fits?
+
+### 24. Following the Path
+
+A path is a line on a map. Something has to turn it into wheel speeds, 20 times a second, while the robot is never exactly on the line.
+
+#### Pure Pursuit: Chase the Carrot
+
+The most popular beginner-friendly method is **pure pursuit**. Find the point on the path a fixed **lookahead distance** $L$ ahead of you, then drive the circular arc that passes through it. If that point is $y_\ell$ to the side in the robot's own frame, the arc's curvature is
+
+$$
+\kappa = \frac{2y_\ell}{L^2}, \qquad \omega = v\kappa.
+$$
+
+![A robot at the lower left with its heading arrow, a curved path above it, and a point on the path at the lookahead distance L. A circular arc leaves the robot along its heading and passes through the point. The sideways offset of the point from the robot's heading line is labeled y.](figures/pursuit.svg)
+
+*Figure 14. Pure pursuit geometry. The robot steers along the dashed arc, then recomputes everything a moment later.*
+
+The lookahead is the only real knob, and it works like your eyes on a bicycle. Stare at the front wheel and you wobble. Look too far ahead and you cut the corners. How short you can go depends mostly on **delay**. Here's Trundle's follower on a 90° corner, with a perfect robot and different amounts of latency:
+
+```python
+import math
+from controllers import PurePursuit
+
+corner = [(0, 0), (3, 0), (3, 3)]
+
+def off_path(x, y):
+    return min(math.hypot(max(x - 3, 0, -x), y), math.hypot(x - 3, max(y - 3, 0, -y)))
+
+def follow(lookahead, latency, dt=0.05):
+    pp = PurePursuit(corner, v_max=0.6, lookahead=lookahead, lat_acc=0.6)
+    x, y, th, v = 0.0, 0.15, 0.0, 0.0                     # start 15 cm off the line
+    queue, worst, wiggle, last_w = [(0.0, 0.0)] * round(latency / dt), 0.0, 0.0, 0.0
+    for k in range(400):
+        v, w, done = pp.update(x, y, th, v, dt)
+        if done:
+            break
+        queue.append((v, w))
+        va, wa = queue.pop(0)                              # the command from `latency` ago
+        x, y, th = x + va*math.cos(th + wa*dt/2)*dt, y + va*math.sin(th + wa*dt/2)*dt, th + wa*dt
+        wiggle += abs(wa - last_w)
+        last_w = wa
+        if k > 60:
+            worst = max(worst, off_path(x, y))
+    return worst * 100, wiggle
+
+print("latency  lookahead   worst error   steering activity")
+for latency in (0.0, 0.3):
+    for L in (0.15, 0.30, 0.45, 0.80):
+        worst, wiggle = follow(L, latency)
+        print(f"{latency:5.1f} s {L:8.2f} m {worst:10.1f} cm {wiggle:14.1f}")
+```
+
+```text
+latency  lookahead   worst error   steering activity
+  0.0 s     0.15 m        2.5 cm           10.8
+  0.0 s     0.30 m        5.9 cm            5.6
+  0.0 s     0.45 m        9.2 cm            3.9
+  0.0 s     0.80 m       16.3 cm            2.5
+  0.3 s     0.15 m        7.6 cm          102.7
+  0.3 s     0.30 m        7.4 cm           40.1
+  0.3 s     0.45 m        9.0 cm           11.8
+  0.3 s     0.80 m       11.3 cm            3.1
+```
+
+With no latency, shorter is simply better. With 0.3 s of it, the shortest lookahead has the robot thrashing at its steering. A good starting rule is a lookahead of about 0.5 to 1 second of travel, with a minimum of roughly the robot's own length, scaled with speed. We'll use 0.45 m for Trundle: more cautious than the perfect simulation needs, because real robots always have more delay than you measured.
+
+#### Slowing Down Is Half of It
+
+Curvature isn't the only thing to regulate. The speed should fall for sharp bends (sideways acceleration is $v^2\kappa$, so cap that), near obstacles, and on approach to the goal ($v \le \sqrt{2a\,d_\text{remaining}}$). Adding these gives **regulated pure pursuit**, a standard controller in ROS 2's navigation stack.
+
+Other names you'll meet: the **Stanley** controller (steers on heading error plus sideways error, from the car that won the 2005 DARPA Grand Challenge), the **dynamic window approach** (try many speed and turn pairs, score each one), and **MPPI** (simulate thousands of random futures and blend the good ones). They cost more computing power and handle obstacles better.
+
+> **Try It Yourself (8 mins):** (a) The carrot is 0.6 m away and 0.1 m to the left. What are the curvature and the turning radius? At 0.5 m/s, what's $\omega$? (b) With a sideways acceleration limit of 0.25 m/s², how fast may you take a curve of radius 0.5 m? (c) Which way should a *forklift with a tall load* change the lookahead and the sideways limit?
