@@ -1726,3 +1726,444 @@ Curvature isn't the only thing to regulate. The speed should fall for sharp bend
 Other names you'll meet: the **Stanley** controller (steers on heading error plus sideways error, from the car that won the 2005 DARPA Grand Challenge), the **dynamic window approach** (try many speed and turn pairs, score each one), and **MPPI** (simulate thousands of random futures and blend the good ones). They cost more computing power and handle obstacles better.
 
 > **Try It Yourself (8 mins):** (a) The carrot is 0.6 m away and 0.1 m to the left. What are the curvature and the turning radius? At 0.5 m/s, what's $\omega$? (b) With a sideways acceleration limit of 0.25 m/s², how fast may you take a curve of radius 0.5 m? (c) Which way should a *forklift with a tall load* change the lookahead and the sideways limit?
+
+## Part 5: Project Trundle: A Warehouse Robot, Start to Crash
+
+### 25. The Plan: What Trundle Has to Do
+
+Time to put it all together. **Trundle** is a small robot that carries one plastic tote from a dock to a packing table in a small warehouse. We'll build it entirely in simulation, from motor equations up, with no robotics library: just NumPy and the ideas from the last 24 sections. The whole thing is about 500 lines in the guide's `code/` folder.
+
+Why bother with a simulation we wrote ourselves? Because we know the truth. On a real robot you can't easily tell whether the estimate is wrong by 2 cm or 20. Here we can measure every error exactly, and break things on purpose.
+
+#### Requirements First
+
+Write down what "works" means *before* you write code, with numbers, or you'll declare success at whatever you happen to get.
+
+| Requirement | Target |
+| :--- | :--- |
+| Payload | One 5 kg tote; 12 kg total |
+| Trip | Dock to packing table, about 12 m, through a 1.6 m aisle |
+| Cruise speed | 0.6 m/s |
+| Stops within | 5 cm of the goal point |
+| Never closer than | 5 cm to any rack or wall |
+| Knows its position | Within 10 cm at all times |
+| When confused | Stops, rather than guessing |
+
+The last row is the one people forget. It's also the one that matters most in Section 31.
+
+#### Budgeting the Errors
+
+The planner keeps the robot's center 38 cm from everything, and the robot's radius is 24 cm. That leaves 14 cm to spend. If localization may be off by up to 10 cm, path tracking has only a few centimeters left in the narrow places. An **error budget** like this tells you where to spend effort *before* you've built anything.
+
+#### The Architecture
+
+```mermaid
+flowchart TD
+    MAP["Saved map and tag positions"] --> PL["Planner (A*, once per trip)"]
+    PL -- "path" --> PP["Pure pursuit, 20 Hz"]
+    PP -- "v and turn rate" --> MIX["Split into two wheel speeds"]
+    MIX --> PID["Two PI wheel loops, 100 Hz"]
+    PID -- "volts" --> BOT["Robot: motors, wheels, floor"]
+    BOT -- "encoder counts" --> PID
+    BOT -- "counts and gyro, 100 Hz" --> EKF["EKF: x, y, heading, gyro bias"]
+    BOT -- "tag range and bearing, 10 Hz" --> EKF
+    EKF -- "pose" --> PP
+    BOT -- "range ahead" --> STOP["Stop field"]
+    STOP -- "stop" --> PP
+```
+
+Each box is one short piece of code that you can test alone. We'll go through them from the bottom up, since a layer can't be better than the one it stands on.
+
+> **Try It Yourself (8 mins):** (a) Using $d = vt + v^2/2a$ with $t = 0.2$ s and $a = 0.8$ m/s², how far ahead must the stop field look at 0.6 m/s? (b) If you doubled the cruise speed, which rows in the requirements table would be hardest to keep? (c) Write a one-page requirements table for a robot you'd like to build. Put a number in every row.
+
+### 26. The Simulated Robot (and Its Lies)
+
+A simulator is only useful if it's *unkind* in the same ways as reality. The one in `code/robot.py` steps the physics 1,000 times a second and includes:
+
+- **Motors** with back-EMF, winding resistance, gearbox losses and rotor inertia, using the numbers from Section 5.
+- **A body** with mass and rotational inertia, plus rolling resistance.
+- **Build errors** the software isn't told about: the wheels' radii differ by 0.6%, and the track is 1% wider than the drawing.
+- **Encoders** that only report whole counts.
+- **A gyro** with noise and a slowly wandering bias of about 0.01 rad/s.
+- **A camera** that sees wall tags within 3.5 m and ±50°, if nothing's in the way, with 2% range noise and 0.8° bearing noise.
+- **A wet floor**, optional, where the wheels turn but the robot covers less ground.
+
+The heart of it is only a few lines, and you've met every one of them:
+
+```python
+# from Robot.step() in code/robot.py (not run on its own)
+wheel_w = np.array([self.v - self.w * half, self.v + self.w * half]) / self.r_true
+self.amps = (volts - p.kt * p.ratio * wheel_w) / p.ohms                    # Section 5
+force = p.kt * self.amps * p.ratio * p.eff / self.r_true
+self.v += (force[0] + force[1]) / (p.mass + 2 * m_ref) * dt                # Newton
+self.w += (force[1] - force[0]) * half / (p.yaw_inertia + 2 * m_ref * half**2) * dt
+```
+
+#### Check the Simulator Against Paper
+
+Before trusting a simulator, make it predict something you can compute by hand. At 6 V the formula says $K V = 2.22 \times 6 = 13.3$ rad/s, less a bit for rolling resistance, with a 0.18 s time constant:
+
+```python
+import numpy as np
+from robot import Robot, NOMINAL as p
+
+bot, w = Robot((1, 1, 0)), []
+for _ in range(2000):
+    bot.step(np.array([6.0, 6.0]), 0.001)
+    w.append(bot.v / p.wheel_r)
+w = np.array(w)
+drag_volts = p.c_rr * p.mass * 9.81 / 2 * p.wheel_r / (p.ratio * p.eff * p.kt) * p.ohms
+print(f"simulated: {w[-1]:.2f} rad/s, reaching 63% after {np.argmax(w > 0.632 * w[-1])} ms")
+print(f"by hand:   {(6 - drag_volts) / (p.kt * p.ratio):.2f} rad/s, time constant 180 ms "
+      f"(rolling resistance costs {drag_volts:.2f} V)")
+```
+
+```text
+@@
+```
+
+They agree, and so did the system-ID fit in Section 11, which found the same friction voltage without being told.
+
+#### What It Leaves Out
+
+Be honest about the gaps, because they're where the real robot will surprise you: no tire flex, no backlash, no battery sag, no camera delay, no missed or misread tags, no people, no sideways slip, and motor friction that's far too polite. The stop-field sensor is noise-free. If something fails in this simulator it will certainly fail in reality. If it works here, you've earned the right to *try* it.
+
+> **Try It Yourself (8 mins):** (a) Predict the current per motor at a steady 6 V from the simulated speed, then print `bot.amps` to check. (b) Push the robot from rest with +6 V on the right wheel and −6 V on the left. What should $v$ and $\omega$ settle to, ignoring friction? (c) Name one missing effect that would matter most for *your* robot.
+
+### 27. Making the Wheels Obey
+
+First layer: make each wheel turn at the speed it's told. The gains come from the SIMC rule in Section 13 ($K_p = 1.0$, $K_i = 5.6$), and the feedforward is just the back-EMF, $K_eN\,\omega = 0.45\,\omega$ volts. No guessing, no tuning session.
+
+```python
+import numpy as np
+from controllers import PID
+from robot import Robot, NOMINAL as p
+
+def test(kp, ki, feedforward, late=0, target=12.0, dt=0.01):
+    bot, wheels = Robot((1, 1, 0)), [PID(kp, ki, dt=dt, limit=12) for _ in range(2)]
+    last, speed, true = bot.encoders(), np.zeros(2), []
+    pipe = [[0.0, 0.0]] * late                       # extra delay, in 10 ms ticks
+    for k in range(200):
+        counts = bot.encoders()
+        speed += 0.4 * ((counts - last) * 2 * np.pi / p.counts_per_rev / dt - speed)
+        last = counts
+        ff = p.kt * p.ratio * target if feedforward else 0.0
+        pipe.append([c.update(target, s, ff) for c, s in zip(wheels, speed)])
+        volts = pipe.pop(0)
+        for _ in range(10):
+            bot.step(np.array(volts), dt / 10)
+        true.append(bot.v / p.wheel_r)
+    true = np.array(true)
+    rise = np.argmax(true > 0.9 * target) * dt if true.max() > 0.9 * target else float("nan")
+    return rise, max(true.max() / target - 1, 0), true[100:].std(), true[-50:].mean() - target
+
+print("controller                 90% rise   overshoot   ripple       steady error")
+for name, args in (("feedforward only", (0, 0, True)), ("PI", (1.0, 5.6, False)),
+                   ("PI + feedforward", (1.0, 5.6, True)), ("PI at 4x gain", (4.0, 22.4, False)),
+                   ("PI, 20 ms later", (1.0, 5.6, False, 2)), ("PI at 4x, 20 ms later", (4.0, 22.4, False, 2))):
+    rise, over, ripple, err = test(*args)
+    print(f"{name:26} {rise:5.2f} s {over:9.1%} {ripple:9.3f} rad/s {err:+9.2f} rad/s")
+```
+
+```text
+@@
+```
+
+Read across the rows:
+
+- **Feedforward alone** gets most of the way there, and stays short by exactly the friction it doesn't know about.
+- **PI** fixes the leftover, quickly and without overshoot.
+- **PI plus feedforward** is a bit faster on a sudden step, at the price of some overshoot. In the real mission the setpoint is ramped rather than stepped, so the feedforward does nearly all the work and the overshoot goes away.
+- **Four times the gain** isn't four times better. It gets there sooner, with over three times the ripple. Then look at the last two rows. Add 20 ms of delay, one slow message on a bus, and the calm loop barely notices, while the hot one shakes the robot violently.
+
+> [!NOTE]
+> **Theory predicted this before we ran it.** Section 15 gave the SIMC loop roughly 100 ms of spare delay, and the 4x version only 2 ms by our deliberately cautious model. (The real lag here is a little gentler than that model, which is why the hot loop survives at all without the extra delay.) The margin calculation takes a pencil and two minutes. Finding out by trial on hardware takes an afternoon and a gearbox.
+
+#### The Same Thing on a Microcontroller
+
+On a real robot this loop runs on the microcontroller, from a timer interrupt or a fixed-rate task, not on the Linux computer. The shape is always the same: read counts, compute speed, filter, PID, write PWM, check the watchdog. The sketch below shows the structure with the tested controller class; the hardware functions are placeholders you'd supply, and it hasn't been run on a board.
+
+```cpp
+#include "wheel_pid.hpp"
+
+WheelPid left(1.0f, 5.6f, 0.0f, 0.01f, 12.0f), right(1.0f, 5.6f, 0.0f, 0.01f, 12.0f);
+
+void control_tick() {                       // called every 10 ms by a hardware timer
+  update_filtered_speeds();                 // counts since last tick -> rad/s, smoothed
+  if (millis_since_last_command() > 200) {  // watchdog: stale command means stop
+    left.reset();
+    right.reset();
+    set_motor_volts(0.0f, 0.0f);
+    return;
+  }
+  set_motor_volts(left.update(target_left, speed_left, 0.45f * target_left),
+                  right.update(target_right, speed_right, 0.45f * target_right));
+}
+```
+
+> **Try It Yourself (10 mins):** (a) Change the smoothing factor from 0.4 to 0.1, which is about 90 ms of lag, in the PI row. What happens, and what does Section 15 say about it? (b) What feedforward voltage would also cancel the friction from Section 26? (c) Why does the watchdog reset the PID instead of only zeroing the motors?
+
+### 28. Knowing Where You Are
+
+Second layer: the pose estimate. Trundle's EKF (`code/estimate.py`) is Section 19 with four states: $x$, $y$, heading and gyro bias. Each sensor gets the job it's good at:
+
+- **Encoders** say how *far* it went. The filter assumes an error that grows with distance, about 5 cm of standard deviation per square root of a meter.
+- **The gyro** says how much it *turned*, so mismatched wheels don't matter for heading.
+- **Tags** say where it *is*, now and then, and that also reveals the gyro's bias.
+
+Drive the full mission and compare the filter with plain wheel odometry *on the same run*. The EKF is steering; the odometry just rides along:
+
+```python
+import numpy as np
+from mission import drive
+
+run = drive()
+rms = lambda e: np.sqrt(np.mean(e**2)) * 100
+ekf, odo, sigma = run.errors("ekf"), run.errors("odo"), np.array(run.log["sigma"])
+print(f"{run.outcome} in {run.time:.1f} s, using {run.ekf.accepted} tag sightings")
+print(f"wheel odometry: rms {rms(odo):5.1f} cm, worst {odo.max()*100:5.1f} cm")
+print(f"EKF:            rms {rms(ekf):5.1f} cm, worst {ekf.max()*100:5.1f} cm")
+print(f"gyro bias: estimated {run.ekf.x[3]:.4f} rad/s, true value about 0.010")
+print(f"error inside the filter's 95% bound: {np.mean(ekf < 2.45 * sigma):.0%} of the time")
+```
+
+```text
+@@
+```
+
+![Position error over the 25-second mission on a shared time axis. Wheel odometry, dashed, climbs steadily past one meter. The EKF error, solid, stays in the low centimeters. A thin line shows the filter's own 95 percent bound, which rises when no tags are visible and drops sharply at each new sighting.](figures/localization.svg)
+
+*Figure 15. Error of plain odometry and of the EKF on the same run. The dotted line is the filter's own claim about how wrong it might be.*
+
+The odometry ends more than a meter off. The EKF stays within about 6 cm, never needed the wheel mismatch corrected, and measured its own gyro bias along the way. Look at the shape of the bound in Figure 15: it swells in the middle aisle, where no tags are in view, then collapses at the next sighting. The filter knows when it doesn't know.
+
+Two details are worth stealing:
+
+1. **The 100% on the last line.** An ideal filter would say 95%. Ours is a little too modest, because dry-floor encoders are better than the 5% we allowed. Slightly pessimistic is the right side to be wrong on.
+2. **The Joseph form.** The code updates $P$ with $(I - KH)P(I - KH)^\top + KRK^\top$, longer than the textbook's $(I - KH)P$ but immune to the rounding errors that can turn a covariance negative after a few hours of running.
+
+> **Try It Yourself (10 mins):** (a) Take all the tags away: `w = World(); w.tags = w.tags[:0]`, then `drive(world=w)`. What happens? (b) Now keep only the first three (`[:3]`), all near the start. Surprised? What did the filter learn from them that lasts the whole trip? (c) Why does the filter use the gyro for turning rather than the encoders *and* the gyro?
+
+### 29. The Map and the Planner
+
+Third layer: the route. We already have the pieces from Section 23, so here's the policy on top:
+
+1. Build the clearance grid from the map (10 cm cells).
+2. Block every cell closer than 38 cm to something solid.
+3. Run A*, with a surcharge for cells closer than 70 cm to a rack, so the route prefers the middle of an aisle when that's cheap.
+4. Smooth with shortcuts, but only where the straight line keeps the full 38 cm.
+
+Then test it on more than the sunny day. What if a pallet has been left in the middle aisle? What if the goal is walled in?
+
+```python
+import math
+from plan import plan_path
+from robot import World
+
+length = lambda pts: sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+start, goal = (1.0, 0.8), (9.6, 7.0)
+
+class PalletInAisle(World):
+    racks = World.racks + [(4.0, 2.4, 4.8, 3.6)]
+
+class WalledIn(World):
+    racks = World.racks + [(8.4, 5.2, 8.8, 8.0), (8.8, 5.2, 12.0, 5.6)]
+
+for name, world in (("normal", World()), ("pallet in the aisle", PalletInAisle()), ("goal walled in", WalledIn())):
+    path, expanded = plan_path(world, start, goal)
+    if path is None:
+        print(f"{name:20} no route (searched {expanded} cells)")
+    else:
+        print(f"{name:20} {length(path):5.2f} m via " + " ".join(f"({x:.1f},{y:.1f})" for x, y in path[1:-1]))
+```
+
+```text
+@@
+```
+
+The pallet leaves a gap of only 0.4 m, so the planner goes around by another aisle for a small extra distance. When there's no route, it says so. **"No route" is a real answer, and your robot needs a plan for it:** wait, try again, then ask a human. A planner that always returns *something* is a menace.
+
+> [!CAUTION]
+> **Don't "fix" a failed plan by shrinking the inflation.** It's the most tempting parameter on the robot. That margin is your error budget, and the planner refusing to enter a tight gap is the planner doing its job.
+
+> **Try It Yourself (8 mins):** (a) Shrink the pallet so that the gap above it is 0.8 m. Will the planner use it? Work it out first. (b) Why check smoothed segments against the full 38 cm and not merely "doesn't hit anything"? (c) How would you make the robot avoid a zone at certain hours without forbidding it?
+
+### 30. The Full Mission, Measured
+
+Everything together. `code/mission.py` runs the loop: 100 Hz sensing and wheel control, 20 Hz path following, 10 Hz tags, over 1 kHz physics.
+
+```bash
+cd code
+uv run --no-project --with numpy python mission.py
+```
+
+```python
+from mission import RUNS, drive, report
+for name in ("odometry only", "EKF"):
+    report(name, drive(**RUNS[name]), RUNS[name].get("use", "ekf"))
+```
+
+```text
+@@
+```
+
+![Map of the warehouse from above with hatched racks and small numbered squares for wall tags. The planned route is a thin dashed line from the dock at the lower left, through the middle aisle, up past a rack and right to the packing table. The EKF-steered robot's true track, a solid line, follows it closely to the goal. The odometry-steered track, dash-dotted, drifts off in the middle aisle and ends at a cross on the side of a rack.](figures/mission.svg)
+
+*Figure 16. Two runs of the same mission. Only the source of the pose estimate differs.*
+
+With wheel odometry alone, Trundle drives with complete confidence into the side of a rack after 16 s. The path follower did its job perfectly the entire time. It followed the path precisely *in its own imagination*.
+
+With the EKF, it arrives in 24.9 s and stops 2 cm from the goal, never closer than 14.5 cm to anything. Every row of the requirements table is met. The largest distance from the planned path is about 15 cm, at the corners, where pure pursuit cuts inside. The planner leaves room on the inside of those corners, so nothing is scraped.
+
+#### One Good Run Proves Nothing
+
+Random noise has good days. So run each configuration with 30 different noise seeds and count (`code/experiments.py`, about half a minute):
+
+```text
+odometry only        {'COLLISION': 30}  median goal miss    --    worst estimate error  54.7 cm
+EKF                  {'arrived': 30}  median goal miss  1.9 cm  worst estimate error  10.4 cm
+```
+
+Thirty out of thirty for the EKF, and zero out of thirty for odometry. Look at that last number, though: 10.4 cm, on one of the seeds. Our requirement said "within 10 cm at all times." **So strictly speaking, we failed a requirement,** by 4 mm, in a run that still arrived safely. A single demonstration would never have shown it. Now there's an honest engineering decision to make: add a tag in the middle aisle, or argue that 12 cm is safe and change the requirement *on the record*. What you don't do is quietly drop the seed.
+
+(Zero failures in 30 runs doesn't mean the failure rate is zero, either. A handy rule of thumb: with no failures in $n$ independent tries, the true rate could still be as high as about $3/n$, or 10% here.)
+
+> **Try It Yourself (10 mins):** (a) Run `drive(v_max=1.4)`. Does anything get worse? Compute the stopping distance at that speed (0.2 s, 0.8 m/s²), then say what you'd worry about that the simulator doesn't show. (b) How many clean runs would you need to claim, by the rule of three, a failure rate below 1%? (c) Raise the follower's lookahead to 0.8 m in `controllers.py`. How close does the robot come to a rack?
+
+### 31. The Run That Fails (and Why)
+
+Somebody mopped the middle aisle. For two meters the wheels slip, and Trundle covers only 55% of the distance its wheels report. This is a harsh and simplified slip model, chosen to make the failure clear. Everything else is the same robot that just went 30 for 30.
+
+```python
+import numpy as np
+from mission import SPILL, drive
+
+run = drive(slick=SPILL)
+true, est, sig, t = (np.array(run.log[k]) for k in ("true", "ekf", "sigma", "t"))
+print("  time    true x   believed x    error   filter says (1 sigma)")
+for when in (7, 8, 9, 10, 11, 12, 13, 14):
+    i = np.searchsorted(t, when)
+    print(f"{t[i]:5.1f} s  {true[i,0]:6.2f} m  {est[i,0]:7.2f} m  {run.errors()[i]*100:6.0f} cm  {sig[i]*100:8.0f} cm")
+print(f"{run.outcome} at {run.time:.1f} s; {run.ekf.total_rejected} tag sightings were thrown away as impossible")
+```
+
+```text
+@@
+```
+
+![Map of the middle aisle with the wet zone shown as a dotted box. The solid true track enters the wet zone and falls behind; the dashed believed track runs ahead to the end of the aisle and turns the corner. The true robot, still in the aisle, makes the same turn and ends at a cross against the rack above it. Thin gray lines join the two tracks at matching times, growing from nothing to 1.6 meters.](figures/failure.svg)
+
+*Figure 17. Truth and belief during the failed run. Thin gray lines connect the two at the same moment.*
+
+#### The Autopsy
+
+This isn't one bug. It's a chain, which is how real accidents usually go:
+
+1. **The wheels lied.** The encoders reported travel that never happened. The gyro couldn't notice, since the robot didn't turn.
+2. **The filter's promise didn't cover it.** It allows for about 5% distance error. It was fed 45%. After two seconds the error was already well outside anything the filter considered possible.
+3. **Then help arrived and was refused.** A tag on the rack at the end of the aisle came into view, with the correct range. It disagreed with the estimate by most of a meter while the filter was sure to within about 8 cm. The outlier gate from Section 19 did what it was told and rejected it. And the next one. 34 correct measurements in a row were thrown away, *because the robot was too sure of itself.*
+4. **The planner's corner came in the wrong place.** Believing it had left the aisle, Trundle turned left, into a rack.
+5. **Nothing independent was watching.** No sensor asked the simple question: "is there something right in front of me?"
+
+If you remember one thing from this guide, make it number 3. **An overconfident estimator is worse than an inaccurate one,** because it argues with the evidence.
+
+#### The Fixes, Each Tested
+
+**Fix 1: a stop field.** An independent range check ahead of the robot that stops the wheels when something's closer than the stopping distance, whatever the map says. It doesn't care about poses, filters or plans.
+
+**Fix 2: humility.** If the gate rejects five sightings in a row, the likely explanation is that *we're* wrong, not that five tags in a row are. So the filter inflates its own uncertainty and listens again. (Consecutive rejections of *different* tags are even stronger evidence.)
+
+**Fix 3: a more honest model.** Tell the filter that wheels slip more than 5%.
+
+```python
+from mission import RUNS, SPILL, drive, report
+for name in ("EKF, wet floor", "+ stop field", "+ filter recovery"):
+    report(name, drive(**RUNS[name]))
+report("honest slip noise", drive(slick=SPILL, stop_field=True, slip_noise=0.15))
+report("same, on a dry floor", drive(slip_noise=0.15))
+```
+
+```text
+@@
+```
+
+And over 30 seeds each:
+
+```text
+EKF, wet floor       {'COLLISION': 30}  median goal miss    --    worst estimate error 166.1 cm
++ stop field         {'protective stop': 30}  median goal miss    --    worst estimate error 166.3 cm
++ filter recovery    {'arrived': 29, 'protective stop': 1}  median goal miss  2.0 cm  worst estimate error 105.7 cm
+```
+
+The stop field turns every crash into a safe stop. The robot is still lost, but nobody's hurt and the tote is intact. Filter recovery then turns 29 of the 30 stops into completed deliveries, and the last one into a stop. Changing the slip noise alone also works here, and it costs a little accuracy on a dry floor: the worst error there goes from 6.1 to 9.6 cm. A real robot should have all three.
+
+But read the fine print. Even in the successful runs the estimate was wrong by about a meter for a while, which breaks the 10 cm requirement badly. The robot got away with it because the aisle is straight. The proper cure is to *detect* the slip: compare the wheels with an independent source of motion, such as lidar scan matching or an optical-flow sensor that looks at the floor. Then slow down when they disagree.
+
+> [!IMPORTANT]
+> **The general recipe:** something independent that stops you, an estimator that can admit it's lost, and a log that lets you find out why. Fancy algorithms come after those three.
+
+> **Try It Yourself (12 mins):** (a) The slip is the last number in `SPILL`. Try 0.1, 0.2 and 0.3 with and without `recover=True`. At what slip does the basic filter start rejecting good tags for good? (b) Propose a rule, using only signals that Trundle already has, that would notice that it's slipping. (c) Why is "just turn off the outlier gate" a tempting and bad fix?
+
+### 32. Building a Real One: Parts and Wiring Plan
+
+> [!WARNING]
+> **This is a plan, not a build report.** Trundle was not built in hardware for this guide. The parts below are chosen on paper to match the simulated numbers. Check every current, voltage and connector against the datasheets of the exact parts you buy, and expect to change something.
+
+#### Parts List
+
+| Part | What to look for | Notes |
+| :--- | :--- | :--- |
+| 2 gearmotors with encoders | 12 V, about 250 rpm no-load, 2.5 N·m or more stall | Around 30:1, magnetic quadrature encoder |
+| 2 wheels, 100 mm | Rubber tread, hub that fits the motor shaft | Buy the hubs together with the motors |
+| 1–2 ball or swivel casters | Rated for the load | Swivel casters tug the heading when they flip |
+| Motor driver, 2 channels | At least 10 A continuous per channel, or current limiting | Must survive an 8 A stall |
+| Microcontroller board | Hardware encoder counters, 3.3 V logic | ESP32 or RP2350 class |
+| Computer | Raspberry Pi 5 class | Runs the planner, EKF and camera |
+| Camera | Global shutter if you can | Rolling shutter smears tags while turning |
+| 6-axis IMU | Gyro bias stability is what counts | Mount it rigidly, away from the motors |
+| 2D lidar or several time-of-flight sensors | For the stop field, and later for mapping | Mount it low enough to see pallets |
+| Bumper with switches | Wired so a broken wire reads as "pressed" | The last line of defense |
+| Battery | 12.8 V LiFePO4, about 6 Ah, with protection board | Check the board's peak current |
+| 5 V regulator | 5 A or more, input range well below 10 V | For the computer |
+| E-stop, relay or contactor, fuse, switch | DC-rated for the battery's voltage and current | AC ratings don't carry over to DC |
+| Chassis | Plywood or aluminum plate | Put the battery low and between the wheels |
+
+As a very rough guide, expect a few hundred dollars, with the computer, lidar and motors making up most of it. Check current prices, since boards and lidars move around a lot.
+
+#### Wiring Plan
+
+```mermaid
+flowchart TD
+    BAT["12.8 V LiFePO4 pack"] --> FUSE["Main fuse at the battery"] --> SW["Main switch"]
+    SW --> REL["Relay, held closed by the e-stop loop"] --> DRV["Motor driver"]
+    DRV --> ML["Left motor"]
+    DRV --> MR["Right motor"]
+    SW --> REG["5 V regulator"] --> PI["Raspberry Pi"]
+    PI -- "USB: power and serial" --> MCU["Microcontroller"]
+    MCU -- "PWM, direction, enable" --> DRV
+    ML -- "encoder" --> MCU
+    MR -- "encoder" --> MCU
+    IMU["IMU"] -- "SPI or I2C" --> MCU
+    PI --- SENS["Camera and lidar"]
+```
+
+The **e-stop loop** is a separate low-current circuit: battery, small fuse, the e-stop button's normally closed contact, the bumper's contact, then the relay coil. Break it anywhere and the relay opens, and the motors lose power with no software involved. Add a latching start button so that releasing the e-stop doesn't restart anything. Put a flyback diode across the coil. (For the electronics behind that, see *The "Pro Enough" Guide to Electronics Fundamentals*.)
+
+On fuses: worst case, both motors stall at 8 A each, plus about 3 A for the computer, about 19 A. In normal driving the robot uses only a few amps. A 15 A slow-blow main fuse, with wire rated comfortably above that, tolerates a brief stall and blows on a lasting one. A driver with a current limit is better still.
+
+#### Bring-Up, in This Order
+
+1. **Power only.** No computer, no motors. Measure every voltage, and test the e-stop with a multimeter.
+2. **Encoders, by hand.** Wheels up. Turn each wheel forward: does the count go *up*? Ten turns should give 13,200 counts.
+3. **Motors, open loop.** 2 V each way. Positive has to mean forward on both sides. If a motor and its encoder disagree about direction, feedback becomes a runaway.
+4. **Watchdog.** Unplug the USB cable while the wheels turn. They must stop.
+5. **Wheel loops,** wheels up, then on the floor, at a tenth of full speed.
+6. **System ID** (Section 11) at full weight, then recompute the gains.
+7. **Odometry calibration** (Section 20).
+8. **Tags,** with the robot standing still at surveyed points. Compare and measure the noise.
+9. **EKF,** pushed by hand with the motors off.
+10. **Autonomy,** slowly, in an empty room, with a hand on the e-stop.
+
+It's tempting to jump to step 10. Every skipped step comes back later, disguised as an algorithm problem.
+
+> **Try It Yourself (10 mins):** (a) Your left wheel's count goes *down* when it rolls forward, and you turn on the speed loop anyway. Describe the next second. (b) Estimate the runtime with a 77 Wh pack, 12 W of electronics and 6 W of driving, using 80% of the pack. (c) Draw the e-stop loop for your own robot, and mark what happens if each wire breaks.
