@@ -91,7 +91,7 @@ This section comes before anything with a motor in it because robots are unusual
 
 #### Lithium Batteries Without Drama
 
-Lithium-polymer (LiPo) and lithium-ion cells are full at 4.2 V, and are damaged by going much below about 3 V under load. Charge them with a charger made for that chemistry and cell count, using the balance lead, at the rate the maker allows (often "1C": 5 A for a 5 Ah pack). Charge on a nonflammable surface, stay in the room, and never charge a puffy, dented or punctured pack; take it to a battery-recycling drop-off. Store them around half charged. If you fly with one in the US, spare lithium batteries go in carry-on baggage with their terminals protected, and packs above 100 Wh need the airline's approval.
+Lithium-polymer (LiPo) and lithium-ion cells are full at 4.2 V, and are damaged by going much below about 3 V under load. Charge them with a charger made for that chemistry and cell count, using the balance lead, at the rate the maker allows (often "1C": 5 A for a 5 Ah pack). Charge on a nonflammable surface, stay in the room, and never charge a puffy, dented or punctured pack; take it to a battery-recycling drop-off. Store them around half charged. If you fly with one in the US, spare lithium batteries go in carry-on baggage with their terminals protected, packs above 100 Wh need the airline's approval, and packs above 160 Wh can't go on a passenger flight at all.
 
 For ground robots where weight matters less, **lithium iron phosphate (LiFePO4)** packs with a built-in protection board are a calmer choice. They're heavier for the same energy and more tolerant of abuse. Every pack needs a **fuse near its positive terminal**, whatever the chemistry.
 
