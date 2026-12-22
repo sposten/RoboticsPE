@@ -193,10 +193,977 @@ print(f"wrapped error: {math.degrees(wrap(target - heading)):7.1f} degrees")
 ```
 
 ```text
-@@
+naive error:    -358.0 degrees
+wrapped error:     2.0 degrees
 ```
 
 > [!TIP]
 > **Name variables with their frame and unit.** `tag_x_world_m` is ugly, and it has saved more robots than any clever algorithm.
 
 > **Try It Yourself (8 mins):** (a) A robot at $(2, 2)$ faces $180°$. Its lidar reports an obstacle 1 m ahead and 0.3 m to the *right*. Where is the obstacle in world coordinates? (b) Average the headings $350°$ and $10°$ by adding and halving. What do you get, what should you get, and how could sines and cosines fix it?
+
+## Part 2: The Body: Gears, Motors, Power and Senses
+
+### 4. Mechanisms and Gears: Trading Speed for Torque
+
+Small electric motors spin fast and push weakly. Robots mostly want to move slowly and push hard. Nearly every robot mechanism exists to fix that mismatch, and the fix is always the same trade.
+
+#### Torque, in One Minute
+
+**Torque** is twisting strength: force times the distance from the axis, in newton-meters (N·m). Hold a 1 kg bag with your arm straight out, 0.6 m from your shoulder, and the bag alone puts $1 \times 9.81 \times 0.6 \approx 5.9$ N·m on your shoulder. **Power** is torque times angular speed, $P = \tau\omega$, with $\omega$ in radians per second. (Multiply rpm by $2\pi/60 \approx 0.105$ to get rad/s.)
+
+A gearbox can't create power. With ratio $N$, it divides speed by $N$ and multiplies torque by $N$, minus friction:
+
+$$
+\omega_\text{out} = \frac{\omega_\text{motor}}{N}, \qquad
+\tau_\text{out} = \eta\,N\,\tau_\text{motor},
+$$
+
+where $\eta$ is the efficiency. It's a bicycle's low gear: easy pedaling, strong push, not much speed.
+
+#### The Common Mechanisms
+
+| Mechanism | Typical use | Good | Watch out for |
+| :--- | :--- | :--- | :--- |
+| **Spur gears** | Cheap gearmotors | Simple, efficient | Noise and backlash |
+| **Planetary gears** | Drills, better gearmotors | Compact, strong | Cost; still some backlash |
+| **Worm gear** | Lifts, gates | High ratio; often won't drive backward | Low efficiency, gets warm |
+| **Harmonic (strain wave)** | Robot arm joints | High ratio with almost no backlash | Expensive, slightly springy |
+| **Cycloidal** | Arms, legged robots | Tough against shocks | Harder to make well |
+| **Timing belt** | 3D printers, arm joints | Quiet, light, very little backlash | Stretches a little; needs tension |
+| **Lead screw / ball screw** | Linear lifts, CNC axes | Rotation to strong linear motion | Lead screws are inefficient; ball screws can fall under load |
+
+Two terms deserve a definition. **Backlash** is the slop between gear teeth: reverse the motor and for a moment nothing happens at the output. A control loop that measures the *motor* side never sees it, and one that measures the *output* side may hunt back and forth across it. **Backdrivable** means you can turn the output by hand and the motor turns. Backdrivable joints are gentler in a collision, and they fall when the power goes off.
+
+#### Reflected Inertia: the Sneaky Squared Term
+
+Through a gearbox, the motor's own rotor feels heavier from the outside by $N^2$, not $N$. A tiny rotor inertia of $5\times10^{-6}\ \text{kg·m}^2$ behind a 30:1 gearbox feels like $900 \times 5\times10^{-6} = 0.0045\ \text{kg·m}^2$ at the wheel. Go to 300:1 and it's a hundred times more. This is why highly geared arms hit hard and feel stiff when you push them, and why many modern legged robots use big flat motors with *low* ratios, often around 6:1 to 10:1. They're giving up torque so the leg can feel the ground.
+
+#### Wheels, Quickly
+
+- **Differential drive:** two driven wheels and a caster or two. Turns on the spot. Simple, cheap, and what Trundle uses.
+- **Skid steer:** four fixed wheels or tracks. Tough outdoors, but turning *requires* the wheels to slip, which ruins wheel odometry.
+- **Ackermann:** car steering. Good at speed, can't turn on the spot.
+- **Mecanum or omni wheels:** rollers on the rim let the robot slide sideways. Lovely on smooth floors, poor on rough ones, and slippery for odometry.
+
+> **Try It Yourself (8 mins):** (a) A motor gives 0.05 N·m at 6,000 rpm. What are the torque and speed after a 50:1 gearbox that is 70% efficient? (b) How much power goes in, and how much comes out? (c) An arm holds a 0.5 kg gripper at 0.4 m from the shoulder. The arm itself weighs 0.6 kg with its center at 0.2 m. What torque does the shoulder need just to hold still?
+
+### 5. Sizing a Motor, Worked from Scratch
+
+"Which motor do I need?" has a real answer, and it fits on half a page. We'll size Trundle's drive motors, because we use the numbers for the rest of the guide.
+
+**The requirement:** 12 kg loaded, 0.10 m diameter wheels (radius $r = 0.05$ m), top speed 0.8 m/s, acceleration 0.5 m/s², able to climb a 5° ramp, two drive wheels.
+
+#### Step 1: Force at the Floor
+
+Three things push back: gravity on the ramp, rolling resistance, and inertia.
+
+$$
+F = \underbrace{mg\sin\alpha}_{\text{ramp}} + \underbrace{C_{rr}\,mg}_{\text{rolling}} + \underbrace{ma}_{\text{speeding up}}
+$$
+
+With $C_{rr} = 0.02$ (a reasonable guess for firm wheels on a hard floor):
+
+$$
+F = 10.3 + 2.4 + 6.0 \approx 18.6\ \text{N}.
+$$
+
+#### Step 2: Torque and Speed at Each Wheel
+
+$$
+\tau = \frac{F r}{2} = \frac{18.6 \times 0.05}{2} = 0.47\ \text{N·m}, \qquad
+\omega = \frac{v}{r} = \frac{0.8}{0.05} = 16\ \text{rad/s} = 153\ \text{rpm}.
+$$
+
+Mechanical power for the whole robot is $Fv = 18.6 \times 0.8 = 15$ W in the worst case, about 7.5 W per wheel.
+
+#### Step 3: Check a Candidate Against Its Torque–Speed Line
+
+A brushed DC motor has two constants that tell you almost everything. Torque is proportional to current, $\tau = K_t I$. Spinning produces a voltage that opposes you, the **back-EMF**, $K_e\omega$. In SI units $K_t$ and $K_e$ are the *same number*. Add the winding resistance $R$:
+
+$$
+V = IR + K_e\omega.
+$$
+
+So at a fixed voltage, torque falls in a straight line from **stall torque** (not moving, maximum current) to zero at the **no-load speed**. Our example motor has $K_t = 0.015$ N·m/A, $R = 1.5\ \Omega$, and a 30:1 gearbox at 75% efficiency, on 12 V:
+
+```python
+import math
+Kt, R, V = 0.015, 1.5, 12.0          # N m/A (also V s/rad), ohms, volts
+N, eff = 30, 0.75                    # gearbox ratio, efficiency
+torque, speed = 0.465, 16.0          # what each wheel needs (N m, rad/s)
+
+no_load = V / (Kt * N)
+stall_current = V / R
+stall_torque = stall_current * Kt * N * eff
+amps = torque / (Kt * N * eff)
+speed_at_load = (V - amps * R) / (Kt * N)
+rpm = 60 / (2 * math.pi)
+print(f"no-load {no_load:.1f} rad/s ({no_load*rpm:.0f} rpm), stall {stall_torque:.2f} N m at {stall_current:.0f} A")
+print(f"at the required torque: {amps:.2f} A, and it can still reach {speed_at_load:.1f} rad/s")
+print(f"speed margin {speed_at_load/speed:.2f}x, using {torque/stall_torque:.0%} of stall torque")
+```
+
+```text
+no-load 26.7 rad/s (255 rpm), stall 2.70 N m at 8 A
+at the required torque: 1.38 A, and it can still reach 22.1 rad/s
+speed margin 1.38x, using 17% of stall torque
+```
+
+![Two charts sharing a speed axis. Torque falls in a straight line from 2.7 newton-meters at stall to zero at 26.7 radians per second. The point Trundle needs, 0.465 newton-meters at 16 radians per second, sits well under the line. Output power rises to a peak at half the no-load speed and falls again.](figures/motor_curve.svg)
+
+*Figure 1. The candidate motor on 12 V. Any point under the solid line is reachable. Points far to the left are reachable only briefly, because the current there cooks the motor.*
+
+The motor passes. It has 38% speed to spare, so there's room for the battery to sag and for the controller to push. It uses 17% of stall torque in the worst case; a common rule of thumb is to keep continuous torque under roughly a quarter of stall for small brushed motors, because the heat goes as $I^2R$. If the datasheet gives a rated continuous current, use that instead of the rule.
+
+#### Why Not Just Buy a Bigger Motor?
+
+You can, and a factor of 1.5 to 2 on your estimate is wise. But bigger motors need bigger drivers, batteries and fuses, and those add weight, which needs a bigger motor. Size it, add margin, stop.
+
+> [!TIP]
+> **Peak power happens at half the no-load speed** (and half the stall torque), where half the electrical power is becoming heat. For good battery life, run nearer to the no-load end, as we do here.
+
+> **Try It Yourself (12 mins):** (a) Redo the sizing for a 20 kg robot with 0.15 m diameter wheels, a flat floor ($\alpha = 0$), 1.0 m/s and 0.5 m/s². What torque and speed does each of two wheels need? (b) Can the same motor and gearbox do it? (c) If you changed only the gear ratio, would you go up or down, and why?
+
+### 6. Actuators: DC, Stepper, Servo, Brushless
+
+An **actuator** is anything that turns energy into motion. For small and medium robots that's nearly always an electric motor, in one of a few costumes.
+
+| Type | How you command it | Strengths | Weaknesses | Typical home |
+| :--- | :--- | :--- | :--- | :--- |
+| **Brushed DC gearmotor** | Voltage (via PWM) | Cheap, simple, easy to model | Brushes wear; needs an encoder | Small mobile robots |
+| **Stepper** | Count steps | Holds position with no feedback, cheap | Can skip steps silently; hot; weak when fast | 3D printers, slow stages |
+| **Hobby servo** | Target angle (pulse width) | Motor, gears and controller in one box | Limited range, no feedback to you | Grippers, small arms |
+| **Smart serial servo** | Digital bus | Reports position, load, temperature; daisy-chains | Costs more | Learning arms, small humanoids |
+| **Brushless (BLDC / PMSM)** | Needs an electronic controller | Efficient, light, powerful, long-lived | More complex electronics | Drones, good arms, legged robots |
+
+#### Steppers: Honest Until They Lie
+
+A typical stepper moves 1.8° per full step, 200 steps per revolution, and drivers can **microstep** between those. As long as the load stays below the motor's torque at that speed, you know where it is without any sensor. Ask for too much and it skips, and nothing in your code notices. Torque also drops as speed rises. So ramp the speed up instead of jumping to it (Section 16), and give the machine a home switch so it can find zero again.
+
+#### Hobby Servos
+
+These expect a pulse roughly every 20 ms, where the width sets the angle: about 1.5 ms means center, and about 1 to 2 ms spans the normal range (check yours, many go wider). There's a complete position loop inside, and you aren't invited: you can't tune it or read where it really is. Never power servos from your microcontroller board's 5 V pin. One stalled servo can pull an amp or more and reboot everything.
+
+#### Brushless Motors and FOC
+
+A brushless motor puts the magnets on the rotor and the coils on the stationary part, so something electronic has to switch the coil currents as it turns. That's **commutation**. There are two popular ways:
+
+- **Six-step (trapezoidal):** energize two of three coils at a time, switching six times per electrical turn. Simple, and fine for spinning propellers. Many basic drone speed controllers (ESCs) do this.
+- **Field-oriented control (FOC):** measure the rotor angle and the coil currents, and continuously aim the magnetic pull at 90° to the rotor, where it makes the most torque per amp. The math rotates the measured currents into the rotor's own frame, where they turn into two steady numbers: $i_q$ makes torque and $i_d$ (usually held at zero) doesn't. Two small PI controllers hold those numbers.
+
+FOC is smooth even at a crawl, and it turns a motor into something you can command in *torque*, which arms and legs love. You don't have to write it: open-source projects such as **SimpleFOC** run on common microcontrollers, and many driver boards have it built in.
+
+#### Other Muscles
+
+**Pneumatic** cylinders are fast, light and springy, and great for grippers with two states. **Hydraulics** are astonishingly strong and heavy, and leak. **Linear actuators** are usually a DC motor plus a lead screw, slow and strong. Vacuum cups are a favorite for picking up boxes.
+
+> **Try It Yourself (5 mins):** Which actuator would you choose, and why, for (a) a camera turntable that must stop at 12 exact positions with a light load, (b) the drive wheels of a robot that must know its speed, (c) a quadcopter's propellers, (d) a gripper that is only ever open or closed in a workshop that already has compressed air?
+
+### 7. Drivers, Batteries and Wiring That Doesn't Reset
+
+A microcontroller pin can supply a few milliamps. A motor wants amps. Between them sits a **motor driver**, and around it sits the wiring, which causes more trouble than most algorithms do.
+
+#### The H-Bridge and PWM
+
+An **H-bridge** is four transistor switches arranged so that a motor can be connected forward, backward, or shorted to brake. Switching it on and off very quickly gives **pulse-width modulation (PWM)**: 60% on-time at 12 V behaves much like 7.2 V, because the motor's inductance smooths the current. Use a PWM frequency around 20 kHz if your driver allows it, so that people can't hear it whine.
+
+Read four numbers on any driver's datasheet: voltage range, **continuous** current (not the peak number in the product title), logic voltage, and voltage drop. The famous old L298N module can waste around 2 V or more of your battery as heat. Newer MOSFET drivers lose far less, so choose one of those.
+
+**Pick the driver for the stall current,** or limit the current. A blocked wheel stalls the motor, and it will happen on day one. Trundle's motors stall at 8 A each.
+
+#### One Battery, Two Worlds
+
+Motors are electrically filthy. They pull big surges and spray noise. Your computer wants a perfectly calm 5 V. Split the two early:
+
+```mermaid
+flowchart LR
+    B["Battery with protection board"] --> F["Main fuse"] --> S["Power switch"]
+    S --> E["E-stop contact or relay"] --> D["Motor driver"] --> M["Motors"]
+    S --> R["5 V regulator"] --> C["Computer and microcontroller"]
+    R --> N["Sensors"]
+    C -. "PWM, direction, enable" .-> D
+```
+
+Notice that the e-stop breaks only the motor branch. The computer stays awake to log what happened.
+
+#### Why Your Robot Reboots When It Starts Moving
+
+Every battery and wire has resistance. Suppose the pack plus wiring is 0.15 Ω. Two of our motors starting from rest at full voltage briefly pull their stall current, 16 A in total, so the supply dips by about $16 \times 0.15 = 2.4$ V. A healthy 12 V becomes 9.6 V. If the 5 V regulator needs more than that, or if the logic ground shares the motors' return wire, the computer browns out and restarts. The robot stops, the voltage recovers, everything boots up and tries again. This failure looks exactly like a software bug.
+
+The cures, in order of value:
+
+1. **Ramp the speed command.** Motion profiles (Section 16) prevent the surge from happening at all.
+2. **Short, thick wires,** and separate ground returns for motors and logic that meet at one point near the battery.
+3. **A large capacitor** (hundreds of microfarads, rated well above the battery voltage) across the driver's supply.
+4. **A regulator with room to spare,** one that still makes 5 V from the lowest voltage you'll ever see.
+5. **Log the battery voltage.** You'll thank yourself.
+
+There's a second surprise in the other direction. When a motor slows down it becomes a generator and pushes current *back* toward the supply. A battery absorbs that. A bench power supply may not, and the voltage climbs until something complains.
+
+#### Fuses and Runtime
+
+A fuse protects the **wire**, not the motor. Choose wire that can carry the current you expect, then a fuse below the wire's limit and above your normal peaks, and mount it close to the battery. For runtime, divide energy by average power. A 12.8 V, 6 Ah pack holds about 77 Wh. If the robot averages 5 W of driving plus 10 W of computer and sensors, plan on $77 \times 0.8 / 15 \approx 4$ hours, using only 80% of the pack. In a small robot the computer can easily use more energy than the wheels.
+
+> **Try It Yourself (8 mins):** (a) Your 3-cell LiPo reads 11.4 V at rest and 10.2 V while the motors draw 10 A. What's the total resistance of pack and wiring? (b) What would the voltage be at 20 A? (c) Your buck regulator needs at least 7 V in to make 5 V. At what current does the computer crash?
+
+### 8. Encoders: Counting What Really Happened
+
+You can't control what you don't measure. For wheels and joints, the measurement comes from an **encoder**, a sensor that turns rotation into counts.
+
+#### Quadrature: Two Signals, One Direction
+
+An incremental encoder has two square-wave outputs, A and B, offset by a quarter of a cycle. When A leads B you're turning one way; when B leads A, the other. Count every edge of both signals and you get four counts per cycle.
+
+![Two square waves, channel A above channel B, with the running count below. In the first half, channel A rises before channel B and the count goes up by one at every edge. After the motor reverses, B rises before A and the count goes back down.](figures/quadrature.svg)
+
+*Figure 2. Quadrature signals. Direction comes from which channel changes first, so a reversal is counted correctly without a third wire.*
+
+Trundle's motors have 11 magnetic pulses per motor turn. Times 4 edges, times the 30:1 gearbox, that's $11 \times 4 \times 30 = 1320$ counts per *wheel* turn. On a wheel 0.314 m around, one count is 0.24 mm of travel. Lovely resolution for position.
+
+#### Speed From Counts Is Lumpier Than You'd Think
+
+Speed is counts per interval, and one count more or less changes the answer by a surprising amount:
+
+```python
+import math
+counts_per_rev, wheel_r = 1320, 0.05
+one_count = 2 * math.pi / counts_per_rev                # radians of wheel
+for rate in (1000, 100, 20):
+    step = one_count * rate                             # rad/s per count
+    print(f"{rate:5d} Hz loop: speed comes in steps of {step:.3f} rad/s = {step*wheel_r*1000:.0f} mm/s")
+```
+
+```text
+ 1000 Hz loop: speed comes in steps of 4.760 rad/s = 238 mm/s
+  100 Hz loop: speed comes in steps of 0.476 rad/s = 24 mm/s
+   20 Hz loop: speed comes in steps of 0.095 rad/s = 5 mm/s
+```
+
+At 1,000 Hz the robot appears to move in jumps of nearly a quarter of a meter per second. Running the loop faster made the measurement *worse*. There are three standard fixes: filter the speed (we'll do this), measure over a longer window, or time the gap between edges instead of counting edges per gap, which works best at low speed.
+
+> [!IMPORTANT]
+> **Filtering costs you time.** Every filter delays the signal, and Section 15 shows exactly how delay eats your stability margin. Filter only as much as you need.
+
+#### Incremental or Absolute?
+
+An incremental encoder knows only *changes*; at power-up it has no idea where the joint is, so arms and printers drive to a **home switch** first. An **absolute** encoder reports the actual angle from the moment it wakes. Inexpensive magnetic ones read a small magnet glued to the shaft: a 12-bit part splits a turn into 4,096 steps of about 0.09°.
+
+#### Where You Put It Matters
+
+On the motor side of the gearbox you get more counts and smooth control, but backlash is invisible. On the output side you see the truth, but in coarser steps. Some good arms have both. And an encoder on a *driven* wheel measures the wheel, not the robot. If the wheel slips, the encoder will tell you all about a journey that didn't happen. Remember that sentence when we get to Section 31.
+
+> **Try It Yourself (6 mins):** (a) A motor has a 12-pulse encoder and a 50:1 gearbox. How many counts per output turn with 4x decoding? (b) With a 0.08 m diameter wheel, how far is one count? (c) At a 50 Hz loop, what's the speed step in mm/s?
+
+### 9. IMUs, Rangefinders and Cameras
+
+Encoders look inward. To know about the world, a robot needs senses that look outward, and each one lies in its own way. *The "Pro Enough" Guide to Building Lasers, Sonar & Sensing Devices* builds several of these from parts. Here we care about what to *believe*.
+
+#### IMU: the Inner Ear
+
+An **inertial measurement unit** combines a **gyroscope** (rotation rate) and an **accelerometer** (acceleration plus gravity), and sometimes a magnetometer (compass).
+
+- **Gyros drift.** They have a small constant error, the **bias**. A bias of 0.01 rad/s sounds tiny, but heading is the *sum* of the gyro's readings, so after 60 s you're off by 0.6 rad, or 34°. Averaging the gyro while the robot sits still at startup removes most of it. The rest wanders with temperature.
+- **Accelerometers can't give you position for long.** Integrate twice and a tiny error grows with the *square* of time: a bias of 0.05 m/s² becomes $\tfrac12(0.05)(10)^2 = 2.5$ m after ten seconds. Use them for tilt (which way is down?) and for detecting bumps.
+- **Magnetometers hate robots.** Motors, steel floors and battery cables all bend the field. Indoors, it's often better to leave the compass out.
+
+The gyro is excellent for the next ten seconds and useless over the next hour. That's fine, because other sensors have the opposite problem. Combining them is the subject of Sections 18 and 19.
+
+#### Range: How Far Is That?
+
+| Sensor | Typical range | Beam | Fooled by |
+| :--- | :--- | :--- | :--- |
+| **Ultrasonic** (HC-SR04 style) | 2 cm to about 4 m | Wide cone | Soft cloth, angled walls, other ultrasonics |
+| **Time-of-flight chip** (VL53L1X style) | Up to about 4 m indoors | Narrow cone | Strong sunlight, glass, black surfaces |
+| **2D lidar** | Several to tens of meters | A spinning point | Glass, mirrors, anything above or below its plane |
+| **Depth camera** | Roughly 0.3 to several meters | Full image | Sunlight, blank walls, shiny floors |
+| **Bumper switch** | 0 m | Touch | Very little. Always fit one |
+
+The 2D lidar is the workhorse of indoor robots. Know its blind spot: it scans one flat slice at the height where it's mounted. A tabletop at chest height, or a forklift's forks at ankle height, don't exist as far as it's concerned.
+
+#### Cameras and Tags
+
+Cameras are cheap and rich in information, and turning pixels into meters is hard work. There's a wonderful shortcut: **fiducial tags**, printed black-and-white square codes such as **AprilTag** or **ArUco**. Software finds the tag's corners, and since you know its printed size, one image gives the tag's ID, distance and direction. Stick tags at known places on the walls and the camera becomes an indoor positioning system for the price of some paper. Trundle uses exactly this.
+
+Two practical warnings. Calibrate the camera (a printed checkerboard and OpenCV's calibration routine do it) or every range will be biased. And motion blur kills detection, so use a short exposure and plenty of light.
+
+#### How to Read a Sensor's Lies
+
+For any sensor, ask five questions:
+
+1. **Noise:** how much does it jitter when nothing moves?
+2. **Bias:** is it off by a constant, and does the constant wander?
+3. **Rate and delay:** how often, and how *old* is the reading when I get it?
+4. **Outliers:** does it sometimes return complete nonsense?
+5. **Blind spots:** what can it never see?
+
+You can measure the first two in five minutes: park the robot, log a minute of data, then take the mean and standard deviation. Those numbers go straight into the Kalman filter later, and values you measured on your own robot beat datasheet values.
+
+> **Try It Yourself (8 mins):** (a) A gyro has a bias of 0.5°/s. How far off is the heading after 2 minutes? (b) You average 400 stationary samples, each with an independent noise standard deviation of 0.3°/s. How well do you know the bias now? (c) A camera's image reaches your code 80 ms late while the robot turns at 1 rad/s. How large is the bearing error if you ignore the delay?
+
+## Part 3: Control: Making It Do What You Said
+
+### 10. Feedback, Feedforward and the Three Terms of PID
+
+Tell a motor "6 volts" and it settles at some speed. Put the robot on a carpet and the same 6 volts gives a different one. This is **open-loop** control: act and hope. **Closed-loop** control measures the result and corrects it. That's the entire idea, and everything in this part is detail about correcting *well*.
+
+The vocabulary is small. The **setpoint** (or reference) is what you want. The **process variable** is what you measured. Their difference is the **error**. The thing you're controlling is the **plant**, a word left over from chemical plants. What you send it is the **control effort**.
+
+#### Two Ways to Be Right
+
+- **Feedback** reacts to error. It handles surprises, and it can only act *after* something has gone wrong.
+- **Feedforward** acts on what you already know. "At 16 rad/s this motor needs about 7.2 V just to overcome back-EMF, so start there." It's instant and it can't cause oscillation by itself, but it's only as good as your model.
+
+Use both. When you drive, you look at the bend ahead and turn the wheel (feedforward), then make small corrections as the car drifts (feedback). A driver using feedback alone would wait to touch the curb first.
+
+#### P, I and D
+
+You may have met PID in *The "Pro Enough" Guide to Differential Equations* (its Section 37). Here it is again in one breath:
+
+$$
+u = K_p\,e + K_i\!\int\! e\,dt + K_d\,\dv{e}{t}.
+$$
+
+- **P, the present:** push in proportion to the error. More gain means faster response, then overshoot.
+- **I, the past:** add up the error. Any stubborn leftover keeps growing until it's dealt with, so a steady load no longer causes a steady error.
+- **D, the future:** look at where the error is heading, and brake before you get there.
+
+To see each term earn its keep, take one geared motor turning a small arm to an angle, with a constant load pulling on it (worth 1 V of motor effort). Watch the final error and the overshoot:
+
+```python
+import numpy as np
+K, tau = 2.22, 0.18           # motor + gearbox: rad/s per volt, and time constant (Section 11)
+dt, load = 0.001, 1.0         # the load costs 1 V of effort
+
+def move_arm(kp, ki, kd, target=1.0, T=4.0):
+    angle = speed = integral = 0.0
+    trace = []
+    for _ in range(int(T / dt)):
+        error = target - angle
+        integral += error * dt
+        volts = np.clip(kp * error + ki * integral - kd * speed, -12, 12)
+        speed += (K * (volts - load) - speed) / tau * dt
+        angle += speed * dt
+        trace.append(angle)
+    return np.array(trace)
+
+for name, gains in [("P", (6, 0, 0)), ("PD", (6, 0, 0.6)), ("PID", (6, 12, 0.6))]:
+    y = move_arm(*gains)
+    away = np.nonzero(np.abs(y - y[-1]) > 0.02)[0]
+    print(f"{name:4} peak {y.max():.2f}  final {y[-1]:.3f}  settles after {(away[-1] + 1) * dt:.2f} s")
+```
+
+```text
+P    peak 1.12  final 0.833  settles after 1.28 s
+PD   peak 0.86  final 0.833  settles after 0.61 s
+PID  peak 1.19  final 1.000  settles after 1.15 s
+```
+
+![Step responses of the arm angle over three seconds. P alone, dashed, overshoots and rings before settling below the target. PD, dotted, settles smoothly but also below the target. PID, solid, overshoots and then settles exactly on the target.](figures/pid_terms.svg)
+
+*Figure 3. The same arm with P, PD and PID. Only the integral term removes the offset caused by the load.*
+
+P and PD both stop short by $1/K_p = 1/6 = 0.167$ rad: they need that much error just to make the 1 V that holds the load. D kills the ringing. I removes the offset, and it charges a fee: a slower approach to the final value and some overshoot. (Notice that the code uses $-K_d$ times the *speed*, not the derivative of the error. Section 12 explains why.)
+
+#### Which Terms Do You Need?
+
+| Loop | Usual choice | Why |
+| :--- | :--- | :--- |
+| Motor speed or current | **PI** | Already well damped; D would just amplify noise |
+| Position of a heavy thing | **PD** or cascaded loops | Needs damping |
+| Position with a steady load | **PID**, or PD + gravity feedforward | Something has to hold the load |
+| Heading toward a waypoint | **P** | The robot's motion already integrates |
+| Temperature, liquid level | **PI** | Slow and noisy |
+
+Most real-world "PID" loops are PI. If someone tells you they never got D to work, they probably didn't need it.
+
+> **Try It Yourself (10 mins):** (a) With P only and $K_p = 12$, predict the final error before you run it. (b) Run it. What happened to the overshoot? (c) Add feedforward: change `volts` to include `+ load`, and set $K_i = 0$. What's the final error with PD now, and what does that suggest about arms and gravity?
+
+### 11. Knowing Your Plant: Models and System Identification
+
+You can tune a loop by guessing. You can also spend ten minutes finding out what you're guessing about. A simple model tells you which gains are sensible, gives you feedforward for free, and lets you practice on a laptop.
+
+#### The Motor, in One Line
+
+Put together voltage ($V = IR + K_e\omega$), torque ($\tau = K_t I$) and Newton ($\tau = J\dot\omega$), and the motor plus its load becomes the friendliest system in engineering, the **first-order lag**:
+
+$$
+\tau_m\,\dot\omega + \omega = K V, \qquad
+K = \frac{1}{K_e N}, \qquad
+\tau_m = \frac{RJ}{K_t K_e}.
+$$
+
+Here $J$ is all the inertia as felt at the motor shaft. $K$ is the **gain**, the final speed per volt. $\tau_m$ is the **time constant**: after a step in voltage, the speed covers 63% of the way in $\tau_m$, 95% in $3\tau_m$ and 98% in $4\tau_m$. For Trundle, half the robot's mass on each wheel gives $J \approx 2.7\times10^{-5}\ \text{kg·m}^2$, so $K = 2.22$ rad/s per volt and $\tau_m = 0.18$ s.
+
+In the Laplace language of the Differential Equations guide, the same thing is written as a **transfer function**:
+
+$$
+G(s) = \frac{\Omega(s)}{V(s)} = \frac{K}{\tau_m s + 1}.
+$$
+
+We only need two facts about $s$. A term of $s$ in the denominator means "integrates," and the values of $s$ that make the denominator zero, the **poles**, tell you how the system behaves when you leave it alone.
+
+#### Real Plants Have Delay
+
+Nothing happens instantly. The loop waits for its next tick, the filter smooths, the driver updates. Lump all of it into a **dead time** $\theta$. Gain, time constant and dead time together make the **first-order-plus-dead-time** model, and it describes a surprising share of motors, heaters and tanks. For our wheel loop, count half a sample of waiting (5 ms), a one-sample speed measurement that's centered half a sample ago (5 ms), and a smoothing filter of about 15 ms: roughly 25 ms. We'll design for a cautious $\theta = 0.03$ s.
+
+#### Measuring It Instead: System ID
+
+Datasheets lie a little and friction isn't in them. So do the experiment: apply known voltages, log the speed, and fit the model. We'll use the simulated Trundle as if it were real hardware, noisy encoder counts and all. The fit also includes a friction voltage, the part of the effort that is used up just to keep things rolling.
+
+```python
+import numpy as np
+from scipy.optimize import least_squares
+from robot import Robot
+
+dt = 0.01
+volts = np.repeat([4, 8, 3, -5, 0, 10, 6], 80).astype(float)      # 0.8 s each
+bot, counts = Robot((2, 1, 0)), []
+for v in volts:
+    counts.append(bot.encoders()[0])
+    for _ in range(10):
+        bot.step(np.array([v, v]), dt / 10)
+counts.append(bot.encoders()[0])
+measured = np.diff(counts) * 2 * np.pi / 1320 / dt                 # left wheel, rad/s
+
+def model(params):
+    K, tau, v_fric = params
+    w, out = 0.0, []
+    for v in volts:
+        start = w
+        for _ in range(10):                                        # same fine steps as the robot
+            w += (K * (v - v_fric * np.tanh(w / 0.2)) - w) / tau * dt / 10
+        out.append((start + w) / 2)                                # average speed in the interval
+    return np.array(out)
+
+fit = least_squares(lambda p: model(p) - measured, x0=[1.0, 0.1, 0.0])
+K, tau, v_fric = fit.x
+print(f"K = {K:.3f} rad/s/V, tau = {tau:.3f} s, friction = {v_fric:.2f} V")
+print(f"rms misfit {np.sqrt(np.mean(fit.fun**2)):.3f} rad/s (one count is {2*np.pi/1320/dt:.3f} rad/s)")
+```
+
+```text
+K = 2.223 rad/s/V, tau = 0.183 s, friction = 0.26 V
+rms misfit 0.196 rad/s (one count is 0.476 rad/s)
+```
+
+The fit lands on the values we worked out by hand, and the leftover misfit is smaller than one encoder count. That's what "the model explains the data" looks like. If the misfit were large, or had a shape to it, the model would be missing something, such as backlash, a slipping wheel or a voltage limit.
+
+Some tips for doing this on hardware:
+
+- **Shake it properly.** Use several voltages, up and down, both directions. A single step can't separate friction from gain.
+- **Test at the weight you'll run at.** An empty robot is a different plant.
+- **Fit the simulated output, as above.** The tempting shortcut (regress each speed on the previous one) gives biased answers when the measurement is noisy.
+- **Check against data you didn't fit.** Log a second run and see whether the model predicts it.
+
+> **Try It Yourself (12 mins):** (a) A motor goes from 0 to 20 rad/s final speed on an 8 V step, and passes 12.6 rad/s after 0.25 s. What are $K$ and $\tau_m$? (b) Write the feedforward voltage for a steady 15 rad/s if friction costs 0.4 V. (c) Rerun the ID with only a single 6 V step. How well does it separate $K$ from friction?
+
+### 12. PID in Real Code: Kick, Windup and Filters
+
+The textbook formula is three lines of code. The version that survives contact with hardware is about fifteen, and every extra line is there because a robot once misbehaved. Here's the controller Trundle uses, from `code/controllers.py`:
+
+```python
+import math
+
+class PID:
+    """Discrete PID: derivative on measurement, filtered, with clamping anti-windup."""
+
+    def __init__(self, kp, ki=0.0, kd=0.0, dt=0.01, limit=math.inf, tau_d=0.0):
+        self.kp, self.ki, self.kd = kp, ki, kd
+        self.dt, self.limit = dt, limit
+        self.alpha = dt / (tau_d + dt)      # 1.0 means "no filter"
+        self.integral = self.d = 0.0
+        self.last = None
+
+    def update(self, target, measured, feedforward=0.0):
+        error = target - measured
+        if self.last is not None:
+            rate = (measured - self.last) / self.dt
+            self.d += self.alpha * (rate - self.d)
+        self.last = measured
+        base = feedforward + self.kp * error - self.kd * self.d
+        trial = self.integral + self.ki * error * self.dt
+        # keep the new integral unless we're saturated and it would push further out
+        if abs(base + trial) <= self.limit or error * trial < 0:
+            self.integral = trial
+        return max(-self.limit, min(self.limit, base + self.integral))
+```
+
+#### Derivative Kick
+
+If the setpoint jumps, the error jumps, and the derivative of a jump is enormous. With $K_d = 0.6$, a 1 rad step and a 10 ms loop, the D term alone asks for $0.6 \times 1/0.01 = 60$ V for one tick. Gears hate that. The cure is to differentiate the **measurement** instead of the error. When the setpoint is constant the two are identical (apart from the sign), and when it jumps, the measurement doesn't.
+
+#### Derivative Noise
+
+Differentiating amplifies fast noise. Section 8 showed that one encoder count at 100 Hz looks like 0.48 rad/s of speed. So the derivative gets a **low-pass filter**: each tick moves the filtered value a fraction $\alpha$ of the way toward the raw one. A filter time constant of about a tenth to a fifth of $K_d/K_p$ is a common place to start.
+
+#### Integral Windup
+
+This is the bug that sends robots sailing past their targets. Suppose the wheel is asked for a speed the battery can't deliver. The output saturates at 12 V, the error never closes, and the integral keeps growing, for as long as you wait. When the setpoint finally comes down, all that stored-up integral has to drain away before the motor even begins to slow.
+
+```python
+import numpy as np
+K, tau, dt = 2.22, 0.18, 0.01
+
+def speed_run(controller):
+    w, trace = 0.0, []
+    for k in range(600):
+        target = 30.0 if k < 300 else 10.0         # 30 rad/s is impossible on 12 V
+        u = controller.update(target, w)
+        w += (K * u - w) / tau * dt
+        trace.append(w)
+    return np.array(trace)
+
+class Naive(PID):
+    def update(self, target, measured, feedforward=0.0):
+        error = target - measured
+        self.integral += self.ki * error * self.dt  # always integrates
+        return max(-self.limit, min(self.limit, self.kp * error + self.integral))
+
+for name, cls in (("naive", Naive), ("anti-windup", PID)):
+    w = speed_run(cls(1.0, 5.6, dt=dt, limit=12.0))
+    late = np.nonzero(np.abs(w[300:] - 10) > 0.5)[0][-1] * dt
+    print(f"{name:12} still off target {late:.2f} s after the setpoint drops")
+```
+
+```text
+naive        still off target 1.32 s after the setpoint drops
+anti-windup  still off target 0.39 s after the setpoint drops
+```
+
+![Wheel speed over six seconds. The setpoint is 30 radians per second for three seconds, then 10. Both controllers saturate near 26.6. After the drop, the anti-windup controller, solid, reaches 10 quickly, while the naive one, dashed, stays near full speed for a while before falling.](figures/windup.svg)
+
+*Figure 4. Integral windup. The dashed controller spends time paying off a debt it ran up while the motor was saturated.*
+
+The fix used here is **conditional integration** (or clamping): when the output is saturated and the error would push it further, don't integrate. The other common fix, **back-calculation**, bleeds the integral down in proportion to how far you're over the limit. Either is fine. Having neither isn't.
+
+#### The Rest of the Checklist
+
+- **Fixed time step.** Run the loop from a timer, not "as fast as possible." If the interval varies, measure it and use the real `dt`.
+- **Loop rate:** aim for at least 10 to 20 times the loop's bandwidth (Section 15). Beyond that, extra speed mostly buys you quantization noise.
+- **Reset the integral** when the controller is switched on or the robot has been picked up. Better, start it at the value that makes the output continuous. That's called **bumpless transfer**.
+- **Deadband:** most geared motors don't move at all below some voltage. Friction feedforward ($\pm V_\text{fric}$ in the direction you want to go) helps more than extra gain.
+- **Units.** Write them next to the gain. $K_i$ "per second" and $K_i$ "per tick" differ by a factor of 100 in a 100 Hz loop, and this catches everyone who copies gains from a forum.
+
+The same controller for a microcontroller is in `code/firmware/wheel_pid.hpp`, written in plain C++ with no Arduino dependencies. It was compiled with `clang++` on a desktop and tested against the Python class, giving the same outputs. It hasn't been run on a board.
+
+> **Try It Yourself (10 mins):** (a) Your code runs at 200 Hz and uses `integral += error` without `dt`. A forum post gives $K_i = 5$ per second. What number do you type in? (b) In the windup example, let the impossible setpoint last 10 s instead of 3. How does the naive controller's recovery time change? (c) Why does a pure P controller never wind up?
+
+### 13. Tuning Without Superstition
+
+Tuning has a reputation as a dark art, mostly because people change three numbers at once and trust their memory. Here are three methods that work, from most casual to most deliberate. For all of them, **log the setpoint, the measurement and the output, and look at a plot.** You can't tune by listening. (You can detect oscillation by listening, though. A buzzing robot is telling you something.)
+
+#### Method 1: By Hand, in Order
+
+1. Set $K_i = K_d = 0$. Raise $K_p$ until the response is brisk and just starts to overshoot or buzz, then back off by a third to a half.
+2. If it's a position loop and it rings, add $K_d$ until the ringing stops. If it buzzes, you've gone too far, or the derivative needs more filtering.
+3. Add $K_i$ until the leftover error disappears in an acceptable time. If slow swaying appears, halve it.
+4. Test at both extremes: full load and empty, full battery and tired.
+
+#### Method 2: Ziegler–Nichols, for History and for Autotuners
+
+Raise the proportional gain until the loop oscillates steadily. That gain is the **ultimate gain** $K_u$, and the period of the wobble is $P_u$. Then look up the rest:
+
+| Controller | $K_p$ | $T_i$ | $T_d$ |
+| :--- | :--- | :--- | :--- |
+| P | $0.5K_u$ | | |
+| PI | $0.45K_u$ | $P_u/1.2$ | |
+| PID | $0.6K_u$ | $P_u/2$ | $P_u/8$ |
+
+Here $T_i$ and $T_d$ are times: $K_i = K_p/T_i$ and $K_d = K_pT_d$. The rule was designed in 1942 to reject disturbances in process plants, and it's aggressive: expect large overshoot. Many people halve the gain afterward. Pushing a real robot to steady oscillation can also break it. Autotuners do something gentler, a **relay test**: bang the output between two safe levels, and read $K_u$ and $P_u$ from the small, bounded wobble that results.
+
+#### Method 3: From a Model (Use This One)
+
+If you have $K$, $\tau_m$ and $\theta$ from Section 11, a rule by Sigurd Skogestad known as **SIMC** gives a PI controller directly. You choose one number, $\tau_c$, how fast you want the closed loop to be:
+
+$$
+K_p = \frac{\tau_m}{K(\tau_c + \theta)}, \qquad
+T_i = \min\big(\tau_m,\ 4(\tau_c + \theta)\big).
+$$
+
+The usual tight setting is $\tau_c = \theta$; anything larger is smoother and more robust. One knob, with an obvious meaning, is a great improvement on three mysterious ones. For our wheel with $\tau_c = 0.05$ s:
+
+$$
+K_p = \frac{0.18}{2.22 \times 0.08} = 1.0\ \text{V per rad/s}, \qquad T_i = 0.18\ \text{s}, \qquad K_i = \frac{1.0}{0.18} = 5.6.
+$$
+
+Let's race the methods on the wheel model with a 30 ms delay, then add a 2 V disturbance (a ramp, say) at 1.5 s:
+
+```python
+import math
+import numpy as np
+from scipy.optimize import brentq
+K, tau, delay, dt = 2.22, 0.18, 0.03, 0.001
+
+# where does the loop sit exactly on the edge? phase = -180 degrees
+wu = brentq(lambda w: math.atan(w * tau) + w * delay - math.pi, 1, 100)
+Ku, Pu = math.hypot(1, wu * tau) / K, 2 * math.pi / wu
+print(f"ultimate gain Ku = {Ku:.2f}, period Pu = {Pu:.3f} s")
+
+def response(kp, ki):
+    w = integral = 0.0
+    pipe = [0.0] * round(delay / dt)              # the dead time, as a queue
+    out = []
+    for k in range(3000):
+        error = 10.0 - w
+        integral += ki * error * dt
+        pipe.append(kp * error + integral)
+        load = 2.0 if k >= 1500 else 0.0
+        w += (K * (pipe.pop(0) - load) - w) / tau * dt
+        out.append(w)
+    return np.array(out)
+
+simc = (tau / (K * (0.05 + delay)), 1 / (K * (0.05 + delay)))
+zn = (0.45 * Ku, 0.45 * Ku / (Pu / 1.2))
+for name, (kp, ki) in (("Ziegler-Nichols", zn), ("SIMC", simc)):
+    y = response(kp, ki)
+    settle = (np.nonzero(np.abs(y[:1500] - 10) > 0.2)[0][-1] + 1) * dt
+    print(f"{name:16} Kp {kp:.2f} Ki {ki:5.1f}  overshoot {max(y[:1500].max()/10 - 1, 0):4.0%}  "
+          f"settles {settle:.2f} s  dip under load {10 - y[1500:].min():.2f} rad/s")
+```
+
+```text
+ultimate gain Ku = 4.54, period Pu = 0.113 s
+Ziegler-Nichols  Kp 2.04 Ki  21.7  overshoot  49%  settles 0.32 s  dip under load 0.99 rad/s
+SIMC             Kp 1.01 Ki   5.6  overshoot   0%  settles 0.18 s  dip under load 1.27 rad/s
+```
+
+![Wheel speed after a step to 10 radians per second and a load added at 1.5 seconds. The Ziegler-Nichols response, dashed, overshoots strongly and rings. The SIMC response, solid, rises smoothly with almost no overshoot. Under load both dip and recover; Ziegler-Nichols dips less.](figures/tuning.svg)
+
+*Figure 5. Two tunings of the same loop. Neither is "right": one shrugs off loads, the other arrives politely.*
+
+Ziegler–Nichols fights the load harder and pays with a wild step response. SIMC gives calm behavior and a somewhat deeper dip. For a robot carrying a stack of boxes, calm wins. We'll use the SIMC numbers for Trundle.
+
+> [!TIP]
+> **Change one gain at a time and write down what you saw.** A text file with a date, the gains and one sentence per test is the most underrated tuning tool there is.
+
+> **Try It Yourself (12 mins):** (a) A heater has $K = 0.8$ °C per percent, $\tau_m = 120$ s and $\theta = 10$ s. Find the SIMC PI settings with $\tau_c = 20$ s. (b) A relay test gives $K_u = 8$ and $P_u = 0.5$ s. Give the Ziegler–Nichols PID gains as $K_p$, $K_i$, $K_d$. (c) In the race above, try $\tau_c = 0.03$ and $0.15$ s. What do you trade?
+
+### 14. Will It Shake? Poles and the Root Locus
+
+Turn up the gain on almost any loop and it eventually shakes. This section explains why, and the next one tells you how close to the edge you are.
+
+#### Poles in Plain English
+
+A linear system left alone does a sum of terms like $e^{st}$, one per pole. The pole's position on the complex plane tells you what that term does:
+
+- **Left half** (negative real part): dies away. The further left, the faster.
+- **Right half** (positive real part): grows. Unstable.
+- **Imaginary part:** wiggles at that many radians per second.
+- **On the vertical axis:** wiggles forever, exactly on the edge.
+
+Feedback *moves* the poles. That's its superpower, and its danger.
+
+#### Watching Them Move
+
+Take the arm from Section 10 with only a P controller, and add a 30 ms lag for the speed filter and driver. From motor voltage to angle the plant is
+
+$$
+G(s) = \frac{K}{s(\tau_m s + 1)(\tau_f s + 1)}, \qquad \tau_f = 0.03\ \text{s}.
+$$
+
+Closing the loop with gain $K_p$ makes the poles the roots of
+
+$$
+\tau_m\tau_f\,s^3 + (\tau_m + \tau_f)\,s^2 + s + K_pK = 0.
+$$
+
+Plot those roots as $K_p$ grows from zero and you've drawn a **root locus**:
+
+```python
+import numpy as np
+K, tau, tf = 2.22, 0.18, 0.03
+for kp in (0.3, 0.6, 2, 6, 12, 17.5, 25):
+    poles = np.roots([tau * tf, tau + tf, 1, kp * K])
+    lead = poles[np.argmax(poles.real)]                      # the slowest to die away
+    zeta = -lead.real / abs(lead)
+    kind = "no ringing" if abs(lead.imag) < 1e-6 else f"rings at {abs(lead.imag):4.1f} rad/s"
+    state = "UNSTABLE" if lead.real > 1e-3 else f"damping {zeta:.2f}"
+    print(f"Kp {kp:5.1f}: leading pole {lead.real:6.2f} {'+/-'} {abs(lead.imag):5.2f}j  {kind:21} {state}")
+print(f"edge of stability at Kp = {(tau + tf) / (tau * tf * K):.1f}")
+```
+
+```text
+Kp   0.3: leading pole  -0.80 +/-  0.00j  no ringing            damping 1.00
+Kp   0.6: leading pole  -2.65 +/-  0.58j  rings at  0.6 rad/s   damping 0.98
+Kp   2.0: leading pole  -2.36 +/-  4.30j  rings at  4.3 rad/s   damping 0.48
+Kp   6.0: leading pole  -1.63 +/-  8.16j  rings at  8.2 rad/s   damping 0.20
+Kp  12.0: leading pole  -0.71 +/- 11.45j  rings at 11.5 rad/s   damping 0.06
+Kp  17.5: leading pole  -0.00 +/- 13.60j  rings at 13.6 rad/s   damping 0.00
+Kp  25.0: leading pole   0.84 +/- 15.89j  rings at 15.9 rad/s   UNSTABLE
+edge of stability at Kp = 17.5
+```
+
+![Root locus on the complex plane. Three branches start at crosses at 0, minus 5.6 and minus 33. The first two move toward each other, meet near minus 2.7, then split up and down and curve to the right, crossing the vertical axis at about plus and minus 13.6. The third runs off to the left. Squares mark a gain of 6 and triangles mark the edge gain of 17.5.](figures/root_locus.svg)
+
+*Figure 6. Root locus of the P-controlled arm. Each branch traces one pole as the gain rises. The unstable half is hatched.*
+
+Read it as a story. At low gain both slow poles are real: sluggish, with no overshoot. They meet, then split into a pair that rings. More gain means faster ringing with less damping, until the pair crosses into the hatched half and the wobble *grows*. At $K_p = 17.5$ the algebra gives the exact edge. (That comes from the Routh test: for a cubic $a s^3 + b s^2 + c s + d$ with positive coefficients, stability needs $bc > ad$.)
+
+Two lessons carry over to every robot you'll build:
+
+1. **Lags are what cause instability.** Without the 30 ms filter, this loop is a quadratic, and its poles never cross the axis at any gain. Every extra lag bends the branches to the right.
+2. **The damping ratio $\zeta$ tells you the overshoot.** $\zeta = 1$ gives none, 0.7 about 5%, 0.5 about 16%, and 0.2 about 53%. Aim for 0.6 to 0.8 in most loops.
+
+#### What D Does, Seen From Here
+
+A D term adds a **zero**, a point that attracts branches. Put it in the left half and it bends the locus back to the left, away from trouble. That's the geometric meaning of "D adds damping," and it's also why too much D fails: the noise and the filter lag come back to bite you.
+
+> **Try It Yourself (10 mins):** (a) A closed loop has poles at $-3 \pm 4j$. What are its natural frequency (the distance from the origin) and damping ratio? About how long until its wobble shrinks to 2% (use $4/|\text{real part}|$)? (b) Using the Routh test, find the largest stable $K_p$ if the filter lag is doubled to 0.06 s. (c) Doubling the lag didn't quite halve the limit. Why not?
+
+### 15. How Close to the Edge? Bode Plots and Margins
+
+The root locus needs a neat model. **Frequency response** works even when all you have is measurements, and it answers the most practical question in control: how wrong can my model be before this thing shakes?
+
+#### The Swing
+
+Push a child on a swing in time with the motion and small pushes build up. Push at the wrong moment and you slow the swing down. Feedback works the same way. It's meant to oppose the error, which is $180°$ of phase built in by the minus sign. If the loop adds *another* $180°$ of delay at some frequency, your corrections arrive exactly in time to make things worse. If, at that same frequency, the loop's gain is 1 or more, the wobble feeds itself.
+
+So check two things about the **loop gain** $L(s)$, which is controller times plant:
+
+- **Gain margin (GM):** at the frequency where the phase reaches $-180°$, how much could the gain grow before it reaches 1?
+- **Phase margin (PM):** at the frequency where the gain *is* 1 (the **crossover**, $\omega_c$), how many more degrees of lag could you afford before $-180°$?
+
+A **Bode plot** shows both: gain in decibels ($20\log_{10}$ of the ratio) and phase in degrees, over frequency on a log scale.
+
+#### Margins of Our Wheel Loop, by Hand
+
+This one comes out beautifully. SIMC chose $T_i = \tau_m$, so the controller's zero cancels the motor's pole:
+
+$$
+L(s) = K_p\frac{T_is + 1}{T_is}\cdot\frac{K}{\tau_ms + 1}\,e^{-\theta s}
+= \frac{K_pK}{T_i}\cdot\frac{e^{-\theta s}}{s}.
+$$
+
+What's left is an integrator and a delay. With $K_p = 1.0$, $K = 2.22$ and $T_i = 0.18$, the front number is 12.3. Now:
+
+1. **Crossover:** the size of $12.3/(j\omega)$ is 1 at $\omega_c = 12.3$ rad/s.
+2. **Phase margin:** an integrator costs $90°$. A delay costs $\omega\theta$ radians: $12.3 \times 0.03 = 0.37$ rad $= 21°$. So $\text{PM} = 180 - 90 - 21 = 69°$.
+3. **Gain margin:** the phase hits $-180°$ when the delay costs $90°$: $\omega = (\pi/2)/0.03 = 52.4$ rad/s. The loop gain there is $12.3/52.4 = 0.235$, so $\text{GM} = 1/0.235 = 4.3$, or 12.6 dB.
+
+And by computer, straight from the full formula, without the cancellation:
+
+```python
+import numpy as np
+K, tau, delay = 2.22, 0.18, 0.03
+w = np.logspace(-1, 3, 200_000)
+s = 1j * w
+
+def margins(kp, ki):
+    L = (kp + ki / s) * K / (tau * s + 1) * np.exp(-delay * s)
+    gain, phase = np.abs(L), np.degrees(np.unwrap(np.angle(L)))
+    c = np.argmax(gain < 1)                        # first frequency where gain drops below 1
+    p = np.argmax(phase < -180)                    # first frequency where phase passes -180
+    return w[c], 180 + phase[c], 1 / gain[p]
+
+for name, kp, ki in (("SIMC", 1.0, 5.6), ("Ziegler-Nichols", 2.04, 21.7), ("SIMC x 4", 4.0, 22.4)):
+    wc, pm, gm = margins(kp, ki)
+    print(f"{name:16} crossover {wc:5.1f} rad/s  phase margin {pm:5.1f} deg  "
+          f"gain margin {gm:4.2f}x ({20*np.log10(gm):4.1f} dB)  spare delay {np.radians(pm)/wc*1000:4.0f} ms")
+```
+
+```text
+SIMC             crossover  12.4 rad/s  phase margin  68.6 deg  gain margin 4.24x (12.6 dB)  spare delay   97 ms
+Ziegler-Nichols  crossover  26.5 rad/s  phase margin  34.4 deg  gain margin 1.92x ( 5.6 dB)  spare delay   23 ms
+SIMC x 4         crossover  49.3 rad/s  phase margin   5.1 deg  gain margin 1.06x ( 0.5 dB)  spare delay    2 ms
+```
+
+![Bode plot of the wheel loop. Upper panel: gain falls steadily and crosses 0 decibels at 12.4 radians per second; at 52 radians per second it is 12.6 decibels below, marked as the gain margin. Lower panel: phase starts near minus 90 degrees and falls ever faster because of the delay; at crossover it is 69 degrees above minus 180, marked as the phase margin.](figures/bode.svg)
+
+*Figure 7. Bode plot of Trundle's wheel loop with both margins marked.*
+
+#### What's a Good Margin?
+
+A phase margin of **45° to 70°** and a gain margin of **at least 2 (6 dB)**, better 3, are the usual targets. Roughly, PM divided by 100 is the damping ratio, so 60° behaves like $\zeta \approx 0.6$.
+
+The last column deserves a frame on the wall. **Spare delay** is the phase margin converted to time: the extra latency that would push the loop to the edge. Our SIMC loop can absorb about another tenth of a second. Move the controller to a busy computer over Wi-Fi with a 100 ms hiccup, and a perfectly tuned loop starts to shake. Now you know why fast loops live on the microcontroller.
+
+> [!NOTE]
+> **Bandwidth and delay set a speed limit.** The crossover can't usefully go much above $1/\theta$. If you need a faster loop, no tuning trick will save you. Remove delay.
+
+> **Try It Yourself (12 mins):** (a) A loop is $L(s) = 5e^{-0.05s}/s$. Find its crossover, phase margin and gain margin by hand. (b) How much more delay could it take? (c) Someone adds a filter that costs 20° at crossover. Is it still a comfortable loop?
+
+### 16. Loops Inside Loops, Feedforward and Motion Profiles
+
+Here's how professionals make things move smoothly, and it has less to do with clever tuning than you'd expect. Give each loop an easy job, tell it what's coming, and never ask for the impossible.
+
+#### Cascaded Control
+
+Don't make one controller turn a position error directly into volts. Stack them:
+
+```mermaid
+flowchart LR
+    T["Target position"] --> P["Position loop (P)"]
+    P -- "speed wanted" --> V["Speed loop (PI)"]
+    V -- "current wanted" --> I["Current loop (PI)"]
+    I -- "volts" --> M["Motor and load"]
+    M -- "current" --> I
+    M -- "speed" --> V
+    M -- "position" --> P
+```
+
+Each inner loop hides the messy details from the one outside. The current loop deals with battery sag, the speed loop deals with friction and load, and the position loop sees something close to ideal: "I ask for a speed and I get it." You also get natural places to put limits, because clamping the speed command limits speed and clamping the current command limits torque.
+
+Two rules: **tune from the inside out,** and make each loop **3 to 10 times slower** than the one it wraps. If an outer loop is as fast as its inner loop, they fight. (Many small robots, ours included, skip the current loop and let the speed loop output volts.)
+
+#### Motion Profiles: Ask for Something Possible
+
+Command a 2 m move by jumping the setpoint and you've asked for infinite speed. The controller saturates, the wheels slip, the boxes fall. Instead, ask for a path through time that respects the limits. The simplest is the **trapezoidal profile**: constant acceleration, cruise, constant deceleration. For distance $D$, top speed $v$ and acceleration $a$:
+
+$$
+t_\text{ramp} = \frac{v}{a}, \qquad
+t_\text{total} = \frac{D}{v} + \frac{v}{a} \quad \text{if } D \ge \frac{v^2}{a}.
+$$
+
+If $D < v^2/a$ there's no room to reach top speed, and the profile becomes a triangle with peak speed $\sqrt{Da}$. A 2 m move at 0.6 m/s and 0.4 m/s² takes $3.33 + 1.5 = 4.83$ s. An **S-curve** also limits **jerk**, the rate of change of acceleration, which is what makes tall loads wobble and passengers spill coffee.
+
+The profile gives you position, speed *and* acceleration at every instant, and those are exactly what feedforward needs. Compare a naive step with a profiled move, on the full simulated robot:
+
+```python
+import numpy as np
+from controllers import PID, trapezoid
+from robot import Robot, NOMINAL as p
+
+def move(profiled, D=2.0, dt=0.01):
+    bot, wheels = Robot((1, 0.8, 0)), [PID(1.0, 5.6, dt=dt, limit=12) for _ in range(2)]
+    last, speed, start = bot.encoders(), np.zeros(2), bot.x
+    peak_amps = worst = top = 0.0
+    for k in range(700):
+        t = k * dt
+        want, v_ff = trapezoid(t, D, 0.6, 0.4)[:2] if profiled else (D, 0.0)
+        counts = bot.encoders()
+        speed += 0.4 * ((counts - last) * 2 * np.pi / p.counts_per_rev / dt - speed)
+        last = counts
+        travelled = counts.mean() * 2 * np.pi / p.counts_per_rev * p.wheel_r
+        v_cmd = v_ff + 3.0 * (want - travelled)                       # position loop: P + feedforward
+        w_cmd = v_cmd / p.wheel_r
+        volts = [c.update(w_cmd, s, p.kt * p.ratio * w_cmd) for c, s in zip(wheels, speed)]
+        for _ in range(10):
+            bot.step(np.array(volts), dt / 10)
+            peak_amps = max(peak_amps, np.abs(bot.amps).max())
+        top = max(top, bot.x - start)
+        worst = max(worst, abs(want - (bot.x - start)))
+    return peak_amps, worst, top - D, bot.x - start - D
+
+for name, profiled in (("step", False), ("profile", True)):
+    amps, worst, over, final = move(profiled)
+    print(f"{name:8} peak {amps:4.1f} A per motor, worst tracking error {worst*100:5.1f} cm, "
+          f"overshoot {over*100:4.1f} cm, final error {final*100:4.1f} cm")
+```
+
+```text
+step     peak  8.0 A per motor, worst tracking error 200.0 cm, overshoot  0.0 cm, final error -0.0 cm
+profile  peak  0.8 A per motor, worst tracking error   1.1 cm, overshoot -0.0 cm, final error -0.0 cm
+```
+
+![Three stacked charts of a two-meter move over five seconds: position rises along a smooth S shape, speed is a trapezoid that climbs for 1.5 seconds, cruises at 0.6 meters per second and falls again, and acceleration is plus 0.4, then zero, then minus 0.4.](figures/profile.svg)
+
+*Figure 8. A trapezoidal profile for a 2 m move. Position, speed and acceleration all come from the same formula, so they always agree.*
+
+The controller gains are identical in the two runs. The only change is that we stopped asking for the impossible, and the peak current fell to a tenth of its former value. That also cures the brownout from Section 7.
+
+> [!TIP]
+> **When a loop performs badly, look at the setpoint before the gains.** A smooth request and decent feedforward beat heroic tuning nearly every time.
+
+> **Try It Yourself (10 mins):** (a) How long does a 0.5 m move take with $v = 0.6$ m/s and $a = 0.4$ m/s²? Check first whether it's a triangle. (b) An arm must turn 90° with a limit of 2 rad/s and 4 rad/s². How long? (c) In the code, remove the feedforward (`v_ff = 0` with the profile still on). What happens to the worst tracking error, and can you predict it from the position gain of 3 per second?
+
+### 17. State Space, LQR and Observers
+
+PID handles one input and one output. Balance a broom on a cart, though, and you have one motor and *two* things to look after: the broom's angle and the cart's position. That's where **state space** comes in. It's the same physics, written as matrices, and it scales.
+
+#### State: Everything You Need to Know Right Now
+
+The **state** $\mathbf{x}$ is the shortest list of numbers that, together with future inputs, determines the future. For a cart with a pole: cart position, cart speed, pole angle, pole rate. The model becomes
+
+$$
+\dot{\mathbf{x}} = A\mathbf{x} + B\mathbf{u}, \qquad \mathbf{y} = C\mathbf{x},
+$$
+
+where $A$ says how the state evolves on its own, $B$ how the inputs push it, and $C$ what your sensors see. The poles from Section 14 are simply the eigenvalues of $A$.
+
+For a cart of mass $M = 1$ kg with a point mass $m = 0.2$ kg on a light rod of length $\ell = 0.5$ m, balanced near upright (angle $\varphi$ from vertical, small, positive leaning toward $+x$), Newton gives
+
+$$
+\ddot x = \frac{F - mg\varphi}{M}, \qquad
+\ddot\varphi = \frac{(M + m)g\varphi - F}{M\ell}.
+$$
+
+The $+\varphi$ in the second equation is the falling: the more it leans, the faster it leans.
+
+#### LQR: Say What You Care About
+
+With **full-state feedback**, $\mathbf{u} = -K\mathbf{x}$, you could place the poles wherever you like. But where *should* they go? The **linear-quadratic regulator** turns that around. You state how much you dislike each error and each unit of effort, and it computes the best $K$. It minimizes
+
+$$
+J = \int_0^\infty \left(\mathbf{x}^\top Q\,\mathbf{x} + \mathbf{u}^\top R\,\mathbf{u}\right)dt.
+$$
+
+A handy starting point, **Bryson's rule**: set each diagonal entry of $Q$ to one over the square of the largest error you'd accept, and do the same for $R$ with the largest effort. SciPy solves the rest (the *algebraic Riccati equation*, which you may treat as a button).
+
+#### Observers: Knowing What You Can't Measure
+
+LQR wants all four states. Suppose you only have encoders for position and angle. An **observer** runs a copy of the model alongside the real thing, and nudges the copy with the difference between what the sensors say and what the copy predicted:
+
+$$
+\dot{\hat{\mathbf{x}}} = A\hat{\mathbf{x}} + B\mathbf{u} + L(\mathbf{y} - C\hat{\mathbf{x}}).
+$$
+
+It estimates speeds without ever differentiating a noisy signal. If you choose $L$ by weighing sensor noise against model error, you get the steady-state **Kalman filter**, and Section 18 builds that from scratch. LQR plus a Kalman filter is called **LQG**.
+
+Now balance the real (nonlinear) equations of motion with a controller that has only noisy position and angle readings:
+
+```python
+import numpy as np
+from scipy.linalg import solve_continuous_are
+M, m, l, g = 1.0, 0.2, 0.5, 9.81
+A = np.array([[0, 1, 0, 0], [0, 0, -m*g/M, 0], [0, 0, 0, 1], [0, 0, (M+m)*g/(M*l), 0]])
+B = np.array([[0], [1/M], [0], [-1/(M*l)]])
+C = np.array([[1.0, 0, 0, 0], [0, 0, 1, 0]])
+
+Q = np.diag([1/0.5**2, 1/1.0**2, 1/0.2**2, 1/1.0**2])        # Bryson: 0.5 m, 1 m/s, 0.2 rad, 1 rad/s
+R = np.array([[1/10.0**2]])                                    # 10 N
+K = np.linalg.solve(R, B.T @ solve_continuous_are(A, B, Q, R))
+W, V = np.diag([1e-6, 1e-2, 1e-6, 1e-2]), np.diag([0.002**2, 0.005**2])   # model, sensor noise
+L = solve_continuous_are(A.T, C.T, W, V * 0.002) @ C.T @ np.linalg.inv(V * 0.002)
+print("K =", np.round(K[0], 1))
+print("open-loop poles  ", np.round(np.sort(np.linalg.eigvals(A).real), 2))
+print("closed-loop poles", np.round(np.sort_complex(np.linalg.eigvals(A - B @ K)), 2))
+
+def balance(lean_deg, seconds=8.0, dt=0.002, seed=1):
+    rng = np.random.default_rng(seed)
+    x, est, peak = np.array([0, 0, np.radians(lean_deg), 0.0]), np.zeros(4), 0.0
+    for _ in range(int(seconds / dt)):
+        y = C @ x + rng.normal(0, [0.002, 0.005])
+        u = float(np.clip(-K[0] @ est, -20, 20))
+        est = est + (A @ est + B[:, 0] * u + L @ (y - C @ est)) * dt
+        s, c = np.sin(x[2]), np.cos(x[2])                      # the full nonlinear physics
+        xdd = (u + m * l * x[3]**2 * s - m * g * s * c) / (M + m * s * s)
+        x = x + np.array([x[1], xdd, x[3], (g * s - xdd * c) / l]) * dt
+        peak = max(peak, abs(x[0]))
+        if abs(x[2]) > np.pi / 2:
+            return "fell over"
+    return f"balanced: cart moved up to {peak:.2f} m, final lean {np.degrees(abs(x[2])):.2f} deg"
+
+for lean in (5, 15, 45, 50):
+    print(f"start leaning {lean:2d} deg -> {balance(lean)}")
+```
+
+```text
+K = [ -20.   -23.7 -125.4  -27.4]
+open-loop poles   [-4.85  0.    0.    4.85]
+closed-loop poles [-22.77+0.j   -4.98+0.j   -1.63-0.9j  -1.63+0.9j]
+start leaning  5 deg -> balanced: cart moved up to 0.09 m, final lean 0.04 deg
+start leaning 15 deg -> balanced: cart moved up to 0.26 m, final lean 0.04 deg
+start leaning 45 deg -> balanced: cart moved up to 1.90 m, final lean 0.04 deg
+start leaning 50 deg -> fell over
+```
+
+The open-loop poles include a positive one: that's the falling. LQR moves every pole into the left half. It works from surprisingly large leans even though the model assumed small angles. Then, between 45° and 50°, it suddenly doesn't, because the linear model and the 20 N force limit have both run out. A linear controller is a promise made near one operating point.
+
+(The factor of 0.002 in the code converts per-sample sensor noise to the continuous-time value the equation wants, by multiplying by the time step.)
+
+#### Where You'll See This
+
+Drones, balancing robots, rocket landings, and the trajectory-following layers of arms use LQR or its big sibling, **model predictive control (MPC)**. MPC re-solves a short-horizon optimization at every tick and can respect hard limits ("never exceed 20 N, never enter the rack"). It needs more computing power, and it's now common on legged robots and cars.
+
+> **Try It Yourself (12 mins):** (a) Which of the four gains in $K$ would you expect to grow if you halved the acceptable angle error in Bryson's rule? Try it. (b) Make effort expensive: change 10 N to 1 N. What happens to the closed-loop poles? (c) Section 11's motor is a one-state system. Write its $A$ and $B$ as numbers.

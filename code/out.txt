@@ -1,5 +1,0 @@
-odometry only        {'COLLISION': 30}  median goal miss    --    worst estimate error  54.7 cm
-EKF                  {'arrived': 30}  median goal miss  1.9 cm  worst estimate error  10.4 cm
-EKF, wet floor       {'COLLISION': 30}  median goal miss    --    worst estimate error 166.1 cm
-+ stop field         {'protective stop': 30}  median goal miss    --    worst estimate error 166.3 cm
-+ filter recovery    {'arrived': 29, 'protective stop': 1}  median goal miss  2.0 cm  worst estimate error 105.7 cm
